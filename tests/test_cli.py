@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from image_to_cash import cli
@@ -13,7 +15,7 @@ def image(tmp_path):
 
 
 def main(tmp_path, image, outcome, monkeypatch, *extra):
-    def fake_run(image, run_dir, replay):
+    def fake_run(image, run_dir, replay, state):
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
@@ -69,4 +71,14 @@ def test_fakturama_not_ready_fails_the_preflight(tmp_path, image, monkeypatch, o
     monkeypatch.setattr(cli, "connect", no_fakturama)
 
     with pytest.raises(StepFailed, match=r"\[Preflight\] Fakturama is not open"):
-        cli.run(image, tmp_path, None)
+        cli.run(image, tmp_path, None, {})
+
+
+def test_every_run_writes_a_report(tmp_path, image, monkeypatch):
+    _, run_dir = main(tmp_path, image, ManualReview("Debtor", "2 exact matches"), monkeypatch)
+
+    report = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
+    assert report["status"] == "review"
+    assert report["exit_code"] == 2
+    assert report["step"] == "Debtor"
+    assert "# Stopped for review (exit code 2)" in (run_dir / "report.md").read_text("utf-8")

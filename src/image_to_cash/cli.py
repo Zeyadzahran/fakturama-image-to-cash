@@ -4,6 +4,7 @@ import argparse
 import logging
 import shutil
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from image_to_cash.extraction.extract import extract
 from image_to_cash.fakturama.app import connect
 from image_to_cash.fakturama.screens import Screens
 from image_to_cash.flow import Flow, Result, log
+from image_to_cash.report import Outcome, write_report
 
 PREFLIGHT = "Preflight"
 
@@ -41,9 +43,12 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     return args
 
 
-def run(image: Path, run_dir: Path, replay: Path | None) -> Result:
-    """Read the image, then run the flow on the Fakturama that is open."""
-    order = extract(image, run_dir, replay)
+def run(image: Path, run_dir: Path, replay: Path | None, state: dict) -> Result:
+    """Read the image, then run the flow on the Fakturama that is open.
+
+    state keeps the order and the flow, so a stopped run's report still has them.
+    """
+    order = state["order"] = extract(image, run_dir, replay)
     log.info(
         "Read %s: %s, %d lines, %s gross",
         image.name,
@@ -56,7 +61,8 @@ def run(image: Path, run_dir: Path, replay: Path | None) -> Result:
         app.preflight()
     except UIFailed as error:
         raise StepFailed(PREFLIGHT, str(error)) from error
-    return Flow(Screens(app), order, run_dir).run()
+    flow = state["flow"] = Flow(Screens(app), order, run_dir)
+    return flow.run()
 
 
 def start_log(path: Path) -> list[logging.Handler]:
@@ -78,23 +84,31 @@ def main(argv: list[str] | None = None) -> int:
     run_dir.mkdir(parents=True)
     shutil.copy2(args.image, run_dir / f"image{args.image.suffix.lower()}")
     handlers = start_log(run_dir / "run.log")
+    state: dict = {}
+    start = time.monotonic()
     try:
-        result = run(args.image, run_dir, args.replay)
+        result = run(args.image, run_dir, args.replay, state)
         log.info("%s: %s and %s, in %s", result.status, result.order_no, result.invoice_no, run_dir)
-        code = 0
+        outcome = Outcome(result.status, 0, 0)
     except RunStopped as stop:
         kind = "Stopped for review" if stop.exit_code == 2 else "Failed"
         log.error("%s at %s: %s (see %s)", kind, stop.step, stop.reason, run_dir)
-        code = stop.exit_code
-    except Exception:
+        status = "review" if stop.exit_code == 2 else "failed"
+        outcome = Outcome(status, stop.exit_code, 0, stop.step, stop.reason)
+    except Exception as error:
         # A bug, not a decision: the traceback goes to run.log.
         log.exception("Unexpected error; see %s", run_dir / "run.log")
-        code = 1
+        outcome = Outcome("failed", 1, 0, "Unexpected error", repr(error))
     finally:
         for handler in handlers:
             log.removeHandler(handler)
             handler.close()
-    return code
+    outcome.seconds = time.monotonic() - start
+    if flow := state.get("flow"):
+        outcome.order_no, outcome.invoice_no = flow.order_no, flow.invoice_no
+        outcome.warnings = flow.warnings
+    write_report(run_dir, outcome, state.get("order"))
+    return outcome.exit_code
 
 
 if __name__ == "__main__":
