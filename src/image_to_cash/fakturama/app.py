@@ -110,13 +110,18 @@ class App:
         return [tab.window_text() for tab in self.main().descendants(control_type="TabItem")]
 
     def preflight(self) -> None:
-        """Stop unless Fakturama is in English, with no dialog and no unsaved editor open."""
+        """Stop unless Fakturama is in English, with no dialog and no unsaved or new editor open."""
         main = self.main()
         if not main.descendants(title="Create: New Order", control_type="Button"):
             raise UIFailed("no 'Create: New Order' button; Fakturama must be in English")
         if dialogs := [dialog.window_text() for dialog in self.dialogs()]:
             raise UIFailed(f"close these windows first: {dialogs}")
-        if unsaved := [tab for tab in self.tabs() if tab.startswith("*")]:
+        tabs = self.tabs()
+        # A stopped run can leave a New Order with nothing typed: no *, but a second one breaks
+        # the run.
+        if new := [tab for tab in tabs if tab.lstrip("*").startswith("New ")]:
+            raise UIFailed(f"close these editors first, without saving: {new}")
+        if unsaved := [tab for tab in tabs if tab.startswith("*")]:
             raise UIFailed(f"save or close these editors first: {unsaved}")
 
     def check_dialogs(self) -> None:

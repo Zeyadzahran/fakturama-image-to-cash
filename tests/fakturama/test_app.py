@@ -150,3 +150,30 @@ def test_a_screenshot_brings_fakturama_to_the_front_despite_a_dialog(dialogs, mo
     app.front(check_dialogs=False)
 
     assert focused == [1]
+
+
+@pytest.mark.parametrize(
+    ("tabs", "message"),
+    [
+        (["Documents", "New Order"], r"without saving: \['New Order'\]"),
+        (["*New Debtor", "New product"], r"without saving: \['\*New Debtor', 'New product'\]"),
+        (["*PO000012"], r"save or close these editors first: \['\*PO000012'\]"),
+    ],
+)
+def test_preflight_stops_at_a_new_or_unsaved_editor(dialogs, monkeypatch, tabs, message):
+    app = App(pid=0)
+    main = SimpleNamespace(descendants=lambda **kwargs: ["Create: New Order"])
+    monkeypatch.setattr(app, "main", lambda: main)
+    monkeypatch.setattr(app, "tabs", lambda: tabs)
+
+    with pytest.raises(UIFailed, match=message):
+        app.preflight()
+
+
+def test_preflight_passes_saved_editors(dialogs, monkeypatch):
+    app = App(pid=0)
+    main = SimpleNamespace(descendants=lambda **kwargs: ["Create: New Order"])
+    monkeypatch.setattr(app, "main", lambda: main)
+    monkeypatch.setattr(app, "tabs", lambda: ["Documents", "PO000012", "INV000007"])
+
+    app.preflight()
