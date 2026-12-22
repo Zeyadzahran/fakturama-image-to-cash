@@ -161,3 +161,22 @@ def test_find_documents_by_reference(app):
     assert found["Invoices"] == []
     assert screens.find_documents("NO-SUCH-REFERENCE") == {"Orders": [], "Invoices": []}
     assert app.dialogs() == []
+
+
+def test_fill_the_order_header(app, order):
+    screens = Screens(app)
+
+    number = screens.new_order()
+    try:
+        screens.fill_order_header(order.order_date, order.reference)
+        header = screens.read_order_header()
+    finally:
+        discard(app)
+
+    assert header == {
+        "No.": number,
+        "Date": "Jul 14, 2026",
+        "Cust.Ref.": "WEB-2026-0714-A17",
+        "Price mode": "Net",
+        "VAT": "With VAT",
+    }

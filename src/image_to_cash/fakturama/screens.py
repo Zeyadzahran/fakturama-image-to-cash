@@ -1,11 +1,15 @@
+from datetime import date
 from pathlib import Path
 
 from pywinauto.base_wrapper import BaseWrapper
 
 from image_to_cash.errors import UIFailed
 from image_to_cash.fakturama.app import App
-from image_to_cash.fakturama.controls import find, wait_until
+from image_to_cash.fakturama.controls import field_after_label, find, read_value, wait_until
+from image_to_cash.fakturama.formats import fakturama_date
 from image_to_cash.fakturama.grids import DOCUMENTS
+
+NEW_ORDER = "New Order"
 
 # What UIA shows inside a NatTable grid: its scroll bars and nothing else.
 SCROLL_PARTS = {"ScrollBar", "Button", "Thumb"}
@@ -47,6 +51,30 @@ class Screens:
             found[node] = [row for row in rows if row["Cust.Ref."] == reference]
         app.set_text(find(view, None, "Edit"), "", commit="")
         return found
+
+    def new_order(self) -> str:
+        """Open a New Order and return the No. Fakturama proposes."""
+        self.app.front()
+        find(self.app.main(), "Create: New Order", "Button").invoke()
+        return read_value(field_after_label(self.app.editor(NEW_ORDER), "No."))
+
+    def fill_order_header(self, order_date: date, reference: str) -> None:
+        app = self.app
+        editor = app.editor(NEW_ORDER)
+        # Typing into the segmented Date field scrambles it; pasting works.
+        app.set_text(field_after_label(editor, "Date"), fakturama_date(order_date), paste=True)
+        app.set_text(find(editor, "Cust.Ref.", "Edit"), reference)
+        app.select(field_after_label(editor, "Date", "ComboBox"), "Net")
+
+    def read_order_header(self) -> dict[str, str]:
+        editor = self.app.editor(NEW_ORDER)
+        return {
+            "No.": read_value(field_after_label(editor, "No.")),
+            "Date": read_value(field_after_label(editor, "Date")),
+            "Cust.Ref.": read_value(find(editor, "Cust.Ref.", "Edit")),
+            "Price mode": read_value(field_after_label(editor, "Date", "ComboBox")).strip(),
+            "VAT": read_value(find(editor, "VAT", "ComboBox")).strip(),
+        }
 
 
 def grid_pane(parent: BaseWrapper) -> BaseWrapper:

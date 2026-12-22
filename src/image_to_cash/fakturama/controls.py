@@ -27,6 +27,16 @@ def field_after_label(parent: BaseWrapper, label: str, control_type: str = "Edit
     return right_of(find(parent, label, "Text"), parent.descendants(control_type=control_type))
 
 
+def combo_items(combo: BaseWrapper) -> list[str]:
+    """The items of a combo, without the space Fakturama adds to some."""
+    combo.expand()
+    try:
+        items = wait_until(lambda: combo.descendants(control_type="ListItem"), 2, "combo items")
+        return [item.window_text().strip() for item in items]
+    finally:
+        combo.collapse()
+
+
 def right_of(label: BaseWrapper, controls: list[BaseWrapper]) -> BaseWrapper:
     """The nearest control to the right of label, on the same row."""
     box = label.rectangle()

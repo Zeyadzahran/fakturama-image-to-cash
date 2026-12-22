@@ -5,7 +5,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from image_to_cash.errors import ManualReview, StepFailed, UIFailed
+from image_to_cash.fakturama.formats import fakturama_date
 from image_to_cash.order.model import Order
+
+# Fakturama's own words for the header the brief asks for: net prices, VAT added.
+HEADER_MODES = {"Price mode": "Net", "VAT": "With VAT"}
 
 if TYPE_CHECKING:
     # Only for type hints: the flow never imports pywinauto, so the tests run it with a fake.
@@ -72,3 +76,21 @@ class Flow:
             return Existing.ORDER_ONLY
         self.invoice_no = invoices[0]
         return Existing.DONE
+
+    def order_header(self) -> str:
+        """Open a New Order, keep its proposed No., and fill date, reference and Net."""
+        with self.step("Order header"):
+            number = self.screens.new_order()
+            self.screens.fill_order_header(self.order.order_date, self.order.reference)
+            expected = {
+                "No.": number,
+                "Date": fakturama_date(self.order.order_date),
+                "Cust.Ref.": self.order.reference,
+                **HEADER_MODES,
+            }
+            header = self.screens.read_order_header()
+            if wrong := {
+                field: shown for field, shown in header.items() if shown != expected[field]
+            }:
+                raise StepFailed("Order header", f"the header shows {wrong}, expected {expected}")
+        return number

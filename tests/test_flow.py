@@ -11,12 +11,26 @@ class FakeScreens:
         self.calls: list[str] = []
         self.screenshot_fails = False
         self.documents = {"Orders": [], "Invoices": []}
+        self.header = {}
 
     def screenshot(self, path):
         self.calls.append("screenshot")
         if self.screenshot_fails:
             raise UIFailed("cannot find the Fakturama window")
         path.write_bytes(b"png")
+
+    def new_order(self):
+        self.calls.append("new_order")
+        self.header = {"No.": "PO000012", "Price mode": "Gross", "VAT": "With VAT"}
+        return "PO000012"
+
+    def fill_order_header(self, order_date, reference):
+        self.calls.append("fill_order_header")
+        self.header |= {"Date": f"{order_date:%b} {order_date.day}, {order_date.year}"}
+        self.header |= {"Cust.Ref.": reference, "Price mode": "Net"}
+
+    def read_order_header(self):
+        return dict(self.header)
 
     def find_documents(self, reference):
         self.calls.append(f"find_documents {reference}")
@@ -104,3 +118,15 @@ def test_more_documents_than_one_run_makes_stop_for_review(flow, screens, docume
     with pytest.raises(ManualReview, match="WEB-2026-0714-A17 has Orders"):
         flow.check_documents()
     assert screens.calls[-1] == "screenshot"
+
+
+def test_the_header_keeps_the_proposed_number(flow, screens):
+    assert flow.order_header() == "PO000012"
+    assert screens.header["Date"] == "Jul 14, 2026"
+
+
+def test_a_header_field_that_did_not_take_the_value_stops(flow, screens):
+    screens.fill_order_header = lambda order_date, reference: None
+
+    with pytest.raises(StepFailed, match="'Price mode': 'Gross'"):
+        flow.order_header()
