@@ -44,6 +44,8 @@ def summary(order: Order) -> dict[str, str]:
         "lines": ", ".join(f"{item.quantity} x {item.sku}" for item in order.items),
         "net": f"{order.net_total}",
         "VAT": f"{order.vat_total}",
+        **({"order discount": f"{order.order_discount_pct}%"} if order.order_discount_pct else {}),
+        **({"shipping": f"{order.shipping_net}"} if order.shipping_net else {}),
         "gross": f"{order.gross_total}",
         "payment": f"{order.payment_method}, {order.paid_status}"
         + (f" on {order.payment_date}" if order.payment_date else ""),

@@ -36,17 +36,22 @@ def check(order: Order) -> None:
     if net != order.net_total:
         problems.append(f"lines add up to {net}, net total is {order.net_total}")
 
-    net_by_rate: dict[Decimal, Decimal] = {}
+    # As Fakturama computes it (probe): the order discount comes off the lines' net, and
+    # shipping is added net and taxed at the lines' rate.
+    keep = 1 - order.order_discount_pct / 100
+    taxed: dict[Decimal, Decimal] = {}
     for item in order.items:
-        net_by_rate[item.vat_pct] = net_by_rate.get(item.vat_pct, Decimal(0)) + item.line_net
-    vat = sum((cents(rate_net * rate / 100) for rate, rate_net in net_by_rate.items()), Decimal(0))
+        taxed[item.vat_pct] = taxed.get(item.vat_pct, Decimal(0)) + item.line_net * keep
+    if order.shipping_net and len(taxed) > 1:
+        problems.append("shipping on an order with several VAT rates: its VAT rate is unclear")
+    taxed[next(iter(taxed))] += order.shipping_net
+    vat = sum((cents(net * rate / 100) for rate, net in taxed.items()), Decimal(0))
     if vat != order.vat_total:
         problems.append(f"VAT is {order.vat_total}, expected {vat}")
 
-    if order.net_total + order.vat_total != order.gross_total:
-        problems.append(
-            f"net {order.net_total} + VAT {order.vat_total} is not gross {order.gross_total}"
-        )
+    gross = cents(order.net_total * keep) + order.shipping_net + order.vat_total
+    if gross != order.gross_total:
+        problems.append(f"net, discount, shipping and VAT make {gross}, not {order.gross_total}")
     if order.payment_method not in PAYMENT_CODES:
         problems.append(f"payment method {order.payment_method!r} has no Fakturama payment code")
     if order.paid and order.payment_date is None:

@@ -25,6 +25,7 @@ from image_to_cash.fakturama.formats import (
     SECOND_ADDRESS,
     STANDARD_RATE,
     fakturama_date,
+    fakturama_discount,
     fakturama_money,
     parse_money,
 )
@@ -415,6 +416,23 @@ class Screens:
         amount = right_of(shipping, editor.descendants(control_type="Edit"))
         totals["Shipping"] = self.read(amount, "Shipping")
         return totals
+
+    def set_order_discount(self, title: str, pct: Decimal) -> None:
+        """Type the order discount under the Items; the field shows it negative."""
+        editor = self.app.show(title)
+        field = find(editor, "Discount", "Edit")
+        self.app.set_text(field, f"{pct.normalize():f}", fakturama_discount(pct))
+
+    def set_shipping(self, title: str, amount: Decimal) -> None:
+        """Type the net shipping amount right of the Shipping combo.
+
+        The combo keeps "Free of shipping costs"; the typed amount still counts and stays
+        after Save (probe). A follow-up Invoice does not copy it.
+        """
+        editor = self.app.show(title)
+        combo = find(editor, "Shipping", "ComboBox")
+        field = right_of(combo, editor.descendants(control_type="Edit"))
+        self.app.set_text(field, f"{amount}", fakturama_money(amount))
 
     def save(self, title: str) -> str:
         """Save the Order or Invoice named title once and return its number."""

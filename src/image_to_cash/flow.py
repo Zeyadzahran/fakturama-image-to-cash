@@ -26,6 +26,7 @@ from image_to_cash.fakturama.formats import (
     STANDARD_RATE,
     address_matches,
     fakturama_date,
+    fakturama_discount,
     fakturama_money,
     gross_price,
     parse_discount,
@@ -262,6 +263,7 @@ class Flow:
                 if wrong := line_differences(self.screens.set_line(index, item), item):
                     raise StepFailed(name, f"{item.sku} shows {wrong}")
         with self.step("Order totals"):
+            self.set_order_values(NEW_ORDER)
             self.check_items(NEW_ORDER, "Order totals", StepFailed)
 
     def save_order(self) -> None:
@@ -282,6 +284,9 @@ class Flow:
                 self.screens.create_invoice(self.order_no)
             except FollowUpExists as warning:
                 raise ManualReview("Invoice", f"Fakturama warns: {warning}") from warning
+            # The Invoice copies the order discount but not the shipping (probe).
+            if order.shipping_net:
+                self.screens.set_shipping(NEW_INVOICE, order.shipping_net)
             self.check_document(NEW_INVOICE, "Invoice", StepFailed)
             shown = self.screens.read_document(NEW_INVOICE)
             # The Invoice takes the Debtor's payment method; a reused Debtor may have another.
@@ -355,6 +360,14 @@ class Flow:
         if row["State"] != ORDER_OPEN:
             raise stop(step, f"{row['Document']} has the state {row['State']}")
 
+    def set_order_values(self, title: str) -> None:
+        """Type the order discount and shipping, if the image has them."""
+        order = self.order
+        if order.order_discount_pct:
+            self.screens.set_order_discount(title, order.order_discount_pct)
+        if order.shipping_net:
+            self.screens.set_shipping(title, order.shipping_net)
+
     def check_items(self, title: str, step: str, stop: type[RunStopped]) -> None:
         """The Order or Invoice named title has exactly the image's lines and totals."""
         order = self.order
@@ -366,8 +379,8 @@ class Flow:
                 raise stop(step, f"the line {line['Item No.']} shows {wrong} for {item.sku}")
         expected = {
             "Total Net": fakturama_money(order.net_total),
-            "Discount": "0%",
-            "Shipping": fakturama_money(Decimal(0)),
+            "Discount": fakturama_discount(order.order_discount_pct),
+            "Shipping": fakturama_money(order.shipping_net),
             "VAT": fakturama_money(order.vat_total),
             "Total": fakturama_money(order.gross_total),
         }

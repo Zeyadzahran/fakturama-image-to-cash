@@ -233,6 +233,14 @@ class FakeScreens:
     def open_document(self, node, number):
         self.calls.append(f"open_document {node} {number}")
 
+    def set_order_discount(self, title, pct):
+        self.calls.append(f"set_order_discount {title} {pct}")
+        self.totals["Discount"] = f"-{pct}%"
+
+    def set_shipping(self, title, amount):
+        self.calls.append(f"set_shipping {title} {amount}")
+        self.totals["Shipping"] = f"€{amount}"
+
     def save(self, title):
         self.calls.append(f"save {title}")
         if self.save_fails:
@@ -900,3 +908,53 @@ def test_a_stop_is_logged_with_its_reason(flow, screens, caplog):
 
     assert caplog.records[-1].levelname == "ERROR"
     assert caplog.records[-1].getMessage().endswith(": Save is missing")
+
+
+def shipped(order):
+    """The sample with 5 % order discount and 12.90 shipping."""
+    return order.model_copy(
+        update={
+            "order_discount_pct": Decimal("5"),
+            "shipping_net": Decimal("12.90"),
+            "vat_total": Decimal("105.34"),
+            "gross_total": Decimal("659.74"),
+        }
+    )
+
+
+def test_the_order_discount_and_shipping_are_typed_before_the_totals_check(
+    stocked, order, tmp_path
+):
+    flow = Flow(stocked, shipped(order), tmp_path / "run")
+    stocked.totals |= {"VAT": "€105.34", "Total": "€659.74"}
+
+    flow.lines()
+
+    assert stocked.calls[-2:] == [
+        "set_order_discount New Order 5",
+        "set_shipping New Order 12.90",
+    ]
+
+
+def test_the_invoice_gets_the_shipping_again(ordered, order, tmp_path):
+    flow = invoice_flow(Flow(ordered, shipped(order), tmp_path / "run"))
+    ordered.totals |= {
+        "Discount": "-5%",
+        "Shipping": "€12.90",
+        "VAT": "€105.34",
+        "Total": "€659.74",
+    }
+    ordered.invoice = {"paid": "no"}
+    ordered.rows = {number: {"Total": "659.74"} for number in ("PO000012", "INV000007")}
+
+    flow.invoice()
+
+    assert ordered.calls[1] == "set_shipping New Invoice 12.90"
+
+
+def test_a_shipping_that_did_not_take_fails_the_totals(stocked, order, tmp_path):
+    flow = Flow(stocked, shipped(order), tmp_path / "run")
+    stocked.set_shipping = lambda title, amount: None
+
+    with pytest.raises(StepFailed, match="the totals show"):
+        flow.lines()

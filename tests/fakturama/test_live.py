@@ -2,6 +2,7 @@
 uv run pytest -m live, and do not touch the keyboard or mouse until it ends."""
 
 import time
+from decimal import Decimal
 
 import pytest
 import win32api
@@ -293,5 +294,39 @@ def test_a_run_resumes_after_the_order_then_finds_both_documents(app, order, tmp
     assert second == Result("done", first.order_no, second.invoice_no, [])
     assert third == Result("already done", first.order_no, second.invoice_no, [])
     for title in (second.order_no, second.invoice_no):
+        screens.close_editor(title)
+    app.preflight()
+
+
+def test_an_order_discount_and_shipping_reach_the_order_and_the_invoice(app, order, tmp_path):
+    # Saves one Debtor, one Product, one Order and its paid Invoice in the test workspace.
+    stamp = time.strftime("%H%M%S")
+    company = f"Ship Run {stamp} GmbH"
+    new = order.items[0].model_copy(
+        update={"sku": f"SHIP-{stamp}", "description": f"Chair {stamp}"}
+    )
+    reused = order.items[1].model_copy(update={"sku": "FO-A", "description": "Field order A"})
+    # 570.00 less 5 % is 541.50; with 12.90 shipping, 554.40 is taxed at 19 %.
+    order = order.model_copy(
+        update={
+            "reference": f"TEST-SHIP-{stamp}",
+            "company": company,
+            "billing": order.billing.model_copy(update={"name": company}),
+            "last_name": f"Klein{stamp}",
+            "items": [new, reused],
+            "order_discount_pct": Decimal("5"),
+            "shipping_net": Decimal("12.90"),
+            "vat_total": Decimal("105.34"),
+            "gross_total": Decimal("659.74"),
+        }
+    )
+    screens = Screens(app)
+
+    first = Flow(screens, order, tmp_path / "first").run()
+    again = Flow(screens, order, tmp_path / "again").run()
+
+    assert first.status == "done"
+    assert again == Result("already done", first.order_no, first.invoice_no, [])
+    for title in (first.order_no, first.invoice_no):
         screens.close_editor(title)
     app.preflight()

@@ -75,6 +75,11 @@ def fakturama_money(amount: Decimal) -> str:
     return f"€{amount:,.2f}"
 
 
+def fakturama_discount(pct: Decimal) -> str:
+    """An order discount as its field shows it: 0%, or -10% after typing 10 (probe)."""
+    return f"-{pct.normalize():f}%" if pct else "0%"
+
+
 def parse_discount(text: str) -> Decimal:
     """A copied Items discount as a percentage: -0.1 is 10 %, empty is 0."""
     try:

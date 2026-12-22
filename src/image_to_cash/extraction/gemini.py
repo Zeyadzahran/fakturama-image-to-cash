@@ -20,7 +20,9 @@ IMAGE_TYPES = {
 PROMPT = """Copy the values of this sales order into the JSON schema.
 Copy each value exactly as printed: same characters, spaces, case, and any currency code or % sign.
 Do not calculate, convert, translate or correct anything.
-Use null for a value you cannot read. Skip empty table rows."""
+Use null for a value you cannot read. Skip empty table rows.
+Use null for order_discount and shipping when the order does not show them,
+or shows them as free or zero."""
 
 
 def read_image(image: Path, client: genai.Client | None = None) -> RawOrder:

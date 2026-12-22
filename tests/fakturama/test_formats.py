@@ -8,6 +8,7 @@ from image_to_cash.fakturama.formats import (
     Vat,
     address_matches,
     fakturama_date,
+    fakturama_discount,
     gross_price,
     parse_discount,
     parse_document_date,
@@ -91,3 +92,9 @@ def test_document_dates_as_java_prints_them():
     assert parse_document_date("Tue Dec 22 00:00:00 EET 2026") == date(2026, 12, 22)
     with pytest.raises(UIFailed, match="not a document date"):
         parse_document_date("Jul 14, 2026")
+
+
+def test_an_order_discount_shows_negative_once_typed():
+    assert fakturama_discount(Decimal("0")) == "0%"
+    assert fakturama_discount(Decimal("10.00")) == "-10%"
+    assert fakturama_discount(Decimal("2.5")) == "-2.5%"
