@@ -261,7 +261,6 @@ class App:
             raise UIFailed(f"{title!r} has unsaved changes; left open ({dialogs[0].window_text()})")
 
     def copy_row(self) -> str:
-        """Copy the selected grid row (Ctrl+C) and return the copied text."""
         # The marker shows a copy that silently did nothing: the clipboard would still hold it.
         marker = f"image-to-cash marker {time.monotonic_ns()}"
         clipboard.put(marker)
@@ -312,7 +311,7 @@ class App:
         Every picture has the grid's known header (Grid.from_image stops otherwise), so the
         grid is drawn. Right after a search, a click in the tree or a list's first opening, its
         rows can still be blank, and an empty answer makes the bot create a record: empty
-        counts only when every picture for ABSENCE_WAIT (scaled by IMAGE_TO_CASH_SLOW) agrees.
+        counts only when every picture for ABSENCE_WAIT agrees.
         """
         deadline = time.monotonic() + ABSENCE_WAIT * slowness()
         grid = self.grid(pane)

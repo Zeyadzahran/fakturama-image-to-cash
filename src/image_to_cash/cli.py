@@ -45,9 +45,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def run(image: Path, run_dir: Path, replay: Path | None, state: dict) -> Result:
-    """Check the Fakturama that is open, read the image, then run the flow.
-
-    Fakturama is checked first, so a run that cannot go on stops before the Gemini call.
+    """Fakturama is checked first, so a run that cannot go on stops before the Gemini call.
     state keeps the order and the flow, so a stopped run's report still has them.
     """
     try:
@@ -82,7 +80,6 @@ def new_run_dir(runs: Path, stem: str) -> Path:
 
 
 def start_log(path: Path) -> list[logging.Handler]:
-    """Log to the run folder with times, and to the console without."""
     file = logging.FileHandler(path, encoding="utf-8")
     file.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(message)s"))
     console = logging.StreamHandler(sys.stdout)

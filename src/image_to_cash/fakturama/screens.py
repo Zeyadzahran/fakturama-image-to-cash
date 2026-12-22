@@ -198,7 +198,6 @@ class Screens:
         return found
 
     def create_vat(self, name: str, rate: Decimal) -> None:
-        """Save a VAT with Name and Description name, the rate and the Standard rate code."""
         app = self.app
         self.open_view("VATs")
         find(app.main(), "Create a new tax rate", "Button").invoke()
@@ -227,8 +226,7 @@ class Screens:
         return [row for row in rows if row["Item No."] == sku]
 
     def create_product(self, sku: str, name: str, gross: Decimal, vat: str) -> None:
-        """Save a product: Item No. sku, Name and Description name, the gross price, the VAT
-        (by its Description), and cost price and Stock at zero (brief)."""
+        """Save a product with cost price and Stock at zero (brief)."""
         app = self.app
         app.front()
         find(app.main(), "Create a new product", "Button").invoke()
@@ -332,7 +330,6 @@ class Screens:
         return fields
 
     def search_addresses(self, company: str) -> list[dict[str, str]]:
-        """Open the Order's address selector, search for company, and read every row."""
         app = self.app
         before = {dialog.handle for dialog in app.dialogs()}
         # After a new Debtor is saved, its editor is in front of the Order.
@@ -346,7 +343,6 @@ class Screens:
         return app.read_rows(grid_pane(self.selector()), ADDRESSES, "Company")
 
     def pick_address(self, index: int, row: dict[str, str]) -> None:
-        """Select the row at index of the open selector, check it is row, and press OK."""
         app = self.app
         pane = grid_pane(self.selector())
         # Reading the rows moved the selection down, and a long list scrolls with it.
@@ -472,7 +468,6 @@ class Screens:
         app.editor(NEW_INVOICE)
 
     def set_paid(self, title: str, day: date, value: Decimal) -> None:
-        """Tick paid on the Invoice, and set the payment date and the paid amount."""
         app = self.app
         box = find(app.show(title), "paid", "CheckBox")
         if box.get_toggle_state() != 1:
@@ -492,22 +487,17 @@ class Screens:
         )
 
     def set_payment(self, title: str, method: str) -> None:
-        """Pick the payment method in the Invoice's combo next to paid, with real keys.
-
-        select reads the combo back; the flow reads it again after Save.
-        """
+        """Pick the payment method in the Invoice's combo next to paid, with real keys."""
         editor = self.app.show(title)
         paid = find(editor, "paid", "CheckBox")
         self.app.select(right_of(paid, editor.descendants(control_type="ComboBox")), method)
 
     def read_lines(self, title: str = NEW_ORDER) -> list[dict[str, str]]:
-        """Every Items line of the Order or Invoice named title."""
         pane = items_pane(self.app.show(title))
         self.marks["Items"] = pane
         return self.app.read_rows(pane, ITEMS, "Pos.")
 
     def read_totals(self, title: str = NEW_ORDER) -> dict[str, str]:
-        """The totals under the Items, and the shipping amount."""
         editor = self.app.show(title)
         totals = {name: self.read(find(editor, name, "Edit"), name) for name in TOTALS}
         shipping = find(editor, "Shipping", "ComboBox")
@@ -533,7 +523,6 @@ class Screens:
         self.app.set_text(field, f"{amount}", fakturama_money(amount, self.currency))
 
     def save(self, title: str) -> str:
-        """Save the Order or Invoice named title once and return its number."""
         return self.app.save(title)
 
     def close_editor(self, title: str) -> None:
@@ -572,7 +561,6 @@ class Screens:
         return found
 
     def create_payment_method(self, name: str, code: str) -> None:
-        """Save a payment method with Name and Description name, the payment code, no terms."""
         app = self.app
         app.front()
         app.click(find(app.main(), "terms of payment", "Text"))
@@ -738,7 +726,6 @@ class Screens:
         return fields
 
     def save_debtor(self) -> str:
-        """Save the New Debtor once and return its new title."""
         try:
             return self.app.save(NEW_DEBTOR)
         except UIFailed:

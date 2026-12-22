@@ -33,7 +33,7 @@ ITEMS = (
 
 
 def parse_row(text: str, columns: tuple[str, ...]) -> dict[str, str]:
-    """One copied row as {column: value}; a different number of cells stops the run."""
+    """One copied row as {column: value}."""
     cells = text.rstrip("\r\n").split("\t")
     if len(cells) != len(columns):
         # A changed copy format must stop the run, not shift every value one column.

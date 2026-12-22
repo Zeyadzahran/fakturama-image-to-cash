@@ -79,7 +79,6 @@ def right_of(label: BaseWrapper, controls: list[BaseWrapper]) -> BaseWrapper:
 
 
 def read_value(control: BaseWrapper) -> str:
-    """What the field shows: its UIA Value, or its text if it has no Value."""
     try:
         return control.iface_value.CurrentValue
     except NoPatternInterfaceError:
@@ -92,7 +91,6 @@ def escape_keys(text: str) -> str:
 
 
 def slowness() -> float:
-    """The IMAGE_TO_CASH_SLOW factor, 1 when it is not set."""
     text = os.environ.get(SLOW_SETTING) or "1"
     try:
         factor = float(text)
@@ -104,10 +102,7 @@ def slowness() -> float:
 
 
 def wait_until[T](condition: Callable[[], T], timeout: float, what: str) -> T:
-    """Ask condition every quarter second until it gives a true value; stop after timeout.
-
-    The timeout is scaled by IMAGE_TO_CASH_SLOW.
-    """
+    """Ask condition every quarter second until it gives a true value; stop after timeout."""
     timeout *= slowness()
     deadline = time.monotonic() + timeout
     while not (result := condition()):
