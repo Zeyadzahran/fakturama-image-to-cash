@@ -1,0 +1,184 @@
+import time
+from pathlib import Path
+
+import win32api
+import win32con
+import win32gui
+import win32process
+from PIL import ImageGrab
+from pywinauto import Desktop, keyboard
+from pywinauto.base_wrapper import BaseWrapper
+from pywinauto.findwindows import ElementAmbiguousError, ElementNotFoundError
+
+from image_to_cash.errors import UIFailed
+from image_to_cash.fakturama import clipboard
+from image_to_cash.fakturama.controls import escape_keys, find, read_value, wait_until
+
+MAIN_TITLE = r"Fakturama - .*"
+# The SWT class keeps a browser tab titled "Fakturama - ..." from counting as Fakturama.
+MAIN_CLASS = "SWT_Window0"
+# Helper windows Windows adds around the main one; they are not dialogs.
+NOT_DIALOGS = {"SysShadow", "tooltips_class32"}
+US_ENGLISH = "00000409"
+WM_INPUTLANGCHANGEREQUEST = 0x0050
+RELEASE_MODIFIERS = "{VK_SHIFT up}{VK_CONTROL up}{VK_MENU up}"
+
+
+def connect() -> "App":
+    """The running Fakturama; stop if none or more than one is open."""
+    windows = Desktop(backend="uia").windows(title_re=MAIN_TITLE, class_name=MAIN_CLASS)
+    if len(windows) != 1:
+        raise UIFailed("Fakturama is not open" if not windows else "two Fakturama windows are open")
+    return App(windows[0].process_id())
+
+
+class App:
+    """One Fakturama process. Controls are looked up again on each call, never kept."""
+
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+
+    def main(self) -> BaseWrapper:
+        window = Desktop(backend="uia").window(
+            process=self.pid, title_re=MAIN_TITLE, class_name=MAIN_CLASS
+        )
+        try:
+            return window.wrapper_object()
+        except (ElementNotFoundError, ElementAmbiguousError) as error:
+            raise UIFailed(f"cannot find the Fakturama window: {error!r}") from error
+
+    def dialogs(self) -> list[BaseWrapper]:
+        """Every other open window, also those inside the main one (the follow-up Warning)."""
+        main = self.main()
+        top = [
+            window
+            for window in Desktop(backend="uia").windows(process=self.pid)
+            if window.handle != main.handle and window.element_info.class_name not in NOT_DIALOGS
+        ]
+        return top + main.children(control_type="Window")
+
+    def editor(self, title: str, timeout: float = 5) -> BaseWrapper:
+        """The pane of the editor tab with this title, once it shows; a leading * is ignored."""
+
+        def panes() -> list[BaseWrapper]:
+            found = [
+                pane
+                for pane in self.main().descendants(control_type="Pane")
+                if pane.window_text().lstrip("*") == title
+            ]
+            return found if len(found) == 1 else []
+
+        # A new editor takes about 2.5 s to appear in UIA.
+        return wait_until(panes, timeout, f"one {title!r} editor")[0]
+
+    def tabs(self) -> list[str]:
+        return [tab.window_text() for tab in self.main().descendants(control_type="TabItem")]
+
+    def preflight(self) -> None:
+        """Stop unless Fakturama is in English, with no dialog and no unsaved editor open."""
+        main = self.main()
+        if not main.descendants(title="Create: New Order", control_type="Button"):
+            raise UIFailed("no 'Create: New Order' button; Fakturama must be in English")
+        if dialogs := [dialog.window_text() for dialog in self.dialogs()]:
+            raise UIFailed(f"close these windows first: {dialogs}")
+        if unsaved := [tab for tab in self.tabs() if tab.startswith("*")]:
+            raise UIFailed(f"save or close these editors first: {unsaved}")
+
+    def front(self) -> None:
+        """Bring Fakturama to the front with an English keyboard, or stop."""
+        self.main().set_focus()
+        wait_until(self.in_front, 3, "Fakturama in front")
+        # An Arabic layout turns typed text into Arabic letters and breaks Ctrl+A.
+        window = win32gui.GetForegroundWindow()
+        english = win32api.LoadKeyboardLayout(US_ENGLISH, win32con.KLF_ACTIVATE)
+        win32api.PostMessage(window, WM_INPUTLANGCHANGEREQUEST, 0, english)
+        wait_until(lambda: keyboard_language(window) == 0x0409, 3, "an English keyboard")
+
+    def in_front(self) -> bool:
+        window = win32gui.GetForegroundWindow()
+        return win32process.GetWindowThreadProcessId(window)[1] == self.pid
+
+    def keys(self, keys: str, pause: float = 0.03) -> None:
+        """Type pywinauto key syntax, checking before every key that Fakturama is in front."""
+        actions = keyboard.parse_keys(keys, with_spaces=True, with_tabs=True, with_newlines=True)
+        try:
+            for action in actions:
+                if not self.in_front():
+                    raise UIFailed(f"another window is in front; stopped while typing {keys!r}")
+                action.run()
+                time.sleep(pause)
+        except BaseException:
+            # A stop in the middle of "^a" must not leave Ctrl held down.
+            keyboard.send_keys(RELEASE_MODIFIERS)
+            raise
+
+    def click(self, control: BaseWrapper, double: bool = False) -> None:
+        """A real mouse click, only while Fakturama is in front, so it lands on Fakturama."""
+        if not self.in_front():
+            raise UIFailed(f"another window is in front; did not click {control.window_text()!r}")
+        control.click_input(double=double)
+
+    def set_text(
+        self,
+        control: BaseWrapper,
+        text: str,
+        expected: str | None = None,
+        paste: bool = False,
+        commit: str = "{TAB}",
+    ) -> None:
+        """Replace the field's text, leave it to commit, and read it back; one retry, then stop.
+
+        expected is what the field should show when Fakturama formats the value.
+        commit is Tab, or Ctrl+Tab in a multi-line field where Tab is typed as text.
+        """
+        expected = text if expected is None else expected
+        for _attempt in range(2):
+            self.click(control)
+            # A click that misses (field scrolled away) must not type over another field.
+            wait_until(control.has_keyboard_focus, 1, "the field to take the focus")
+            self.keys("^a")
+            if paste:
+                clipboard.put(text)
+                self.keys("^v")
+            else:
+                self.keys(escape_keys(text))
+            self.keys(commit)
+            try:
+                wait_until(
+                    lambda: read_value(control) == expected, 1, f"the field to show {expected!r}"
+                )
+                return
+            except UIFailed:
+                pass
+        raise UIFailed(f"typed {text!r} but the field shows {read_value(control)!r}")
+
+    def close_editor(self, title: str) -> None:
+        """Close the editor in front, named title, if nothing in it is unsaved.
+
+        Unsaved changes are never dropped: Fakturama's "Save Parts" is cancelled and the bot stops.
+        """
+        if dialogs := self.dialogs():
+            raise UIFailed(f"close these windows first: {[d.window_text() for d in dialogs]}")
+
+        # Count tabs by name: editors show their own inner tabs, so the total can stay the same.
+        def open_count() -> int:
+            return sum(tab.lstrip("*") == title for tab in self.tabs())
+
+        before = open_count()
+        self.keys("^w")
+        wait_until(lambda: self.dialogs() or open_count() < before, 3, f"{title!r} to close")
+        if dialogs := self.dialogs():
+            find(dialogs[0], "Cancel", "Button").invoke()
+            raise UIFailed(f"{title!r} has unsaved changes; left open ({dialogs[0].window_text()})")
+
+    def screenshot(self, path: Path) -> None:
+        # all_screens: a second monitor can sit at negative coordinates.
+        box = self.main().rectangle()
+        image = ImageGrab.grab(bbox=(box.left, box.top, box.right, box.bottom), all_screens=True)
+        image.save(path)
+
+
+def keyboard_language(window: int) -> int:
+    """Language of the keyboard layout the window's thread uses, e.g. 0x0409 for US English."""
+    thread = win32process.GetWindowThreadProcessId(window)[0]
+    return win32api.GetKeyboardLayout(thread) & 0xFFFF

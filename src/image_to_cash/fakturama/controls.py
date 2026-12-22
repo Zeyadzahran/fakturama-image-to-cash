@@ -1,0 +1,64 @@
+import time
+from collections.abc import Callable
+
+from pywinauto.base_wrapper import BaseWrapper
+from pywinauto.uia_defines import NoPatternInterfaceError
+
+from image_to_cash.errors import UIFailed
+
+# Characters pywinauto reads as key syntax: "+" is Shift, "%" is Alt, "{" starts a key name.
+SPECIAL_KEYS = set("+^%~(){}[]")
+
+
+def find(
+    parent: BaseWrapper, name: str | None = None, control_type: str | None = None
+) -> BaseWrapper:
+    """The one control under parent with this name and type; none or two is an error."""
+    criteria = {"title": name, "control_type": control_type}
+    found = parent.descendants(**{key: value for key, value in criteria.items() if value})
+    if len(found) != 1:
+        what = f"{control_type or 'control'} {name!r}"
+        raise UIFailed(f"{what} not found" if not found else f"{len(found)} of {what} found")
+    return found[0]
+
+
+def field_after_label(parent: BaseWrapper, label: str, control_type: str = "Edit") -> BaseWrapper:
+    """A field with no name (No., Date, Price (gross)), found by the label on its left."""
+    return right_of(find(parent, label, "Text"), parent.descendants(control_type=control_type))
+
+
+def right_of(label: BaseWrapper, controls: list[BaseWrapper]) -> BaseWrapper:
+    """The nearest control to the right of label, on the same row."""
+    box = label.rectangle()
+    middle = (box.top + box.bottom) // 2
+    row = [
+        (control, place)
+        for control in controls
+        if (place := control.rectangle()).left >= box.right and place.top <= middle <= place.bottom
+    ]
+    if not row:
+        raise UIFailed(f"no field to the right of {label.window_text()!r}")
+    return min(row, key=lambda pair: pair[1].left)[0]
+
+
+def read_value(control: BaseWrapper) -> str:
+    """What the field shows: its UIA Value, or its text if it has no Value."""
+    try:
+        return control.iface_value.CurrentValue
+    except NoPatternInterfaceError:
+        return control.window_text()
+
+
+def escape_keys(text: str) -> str:
+    """Key syntax that types text literally: "+49 30" becomes "{+}49 30"."""
+    return "".join(f"{{{char}}}" if char in SPECIAL_KEYS else char for char in text)
+
+
+def wait_until[T](condition: Callable[[], T], timeout: float, what: str) -> T:
+    """Ask condition every quarter second until it gives a true value; stop after timeout."""
+    deadline = time.monotonic() + timeout
+    while not (result := condition()):
+        if time.monotonic() > deadline:
+            raise UIFailed(f"timed out after {timeout} s waiting for {what}")
+        time.sleep(0.25)
+    return result

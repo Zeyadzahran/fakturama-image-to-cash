@@ -1,0 +1,112 @@
+from types import SimpleNamespace
+
+import pytest
+
+from image_to_cash.errors import UIFailed
+from image_to_cash.fakturama.app import App
+from image_to_cash.fakturama.controls import escape_keys, find, right_of, wait_until
+
+
+class FakeParent:
+    """Stands in for a UIA element: descendants() returns whatever matches the criteria."""
+
+    def __init__(self, controls):
+        self.controls = controls
+
+    def descendants(self, **criteria):
+        return [c for c in self.controls if all(c.get(k) == v for k, v in criteria.items())]
+
+
+EDIT = {"title": "Cust.Ref.", "control_type": "Edit"}
+
+
+def test_find_returns_the_one_match():
+    parent = FakeParent([EDIT, {"title": "Cust.Ref.", "control_type": "Text"}])
+
+    assert find(parent, "Cust.Ref.", "Edit") is EDIT
+
+
+def test_find_stops_when_nothing_matches():
+    with pytest.raises(UIFailed, match="Edit 'Cust.Ref.' not found"):
+        find(FakeParent([]), "Cust.Ref.", "Edit")
+
+
+def test_find_stops_on_two_matches():
+    with pytest.raises(UIFailed, match="2 of Edit 'Cust.Ref.' found"):
+        find(FakeParent([EDIT, dict(EDIT)]), "Cust.Ref.", "Edit")
+
+
+@pytest.mark.parametrize(
+    ("text", "keys"),
+    [
+        ("+49 30 5550 1420", "{+}49 30 5550 1420"),
+        ("19%", "19{%}"),
+        ("Northstar (Berlin)", "Northstar {(}Berlin{)}"),
+        ("marta.klein@example.test", "marta.klein@example.test"),
+    ],
+)
+def test_escape_keys_types_text_literally(text, keys):
+    assert escape_keys(text) == keys
+
+
+class Key:
+    def __init__(self, name, pressed):
+        self.name, self.pressed = name, pressed
+
+    def run(self):
+        self.pressed.append(self.name)
+
+
+def test_keys_stop_at_the_key_where_another_window_comes_in_front(monkeypatch):
+    pressed, sent = [], []
+    in_front = iter([True, False])
+    monkeypatch.setattr(App, "in_front", lambda self: next(in_front))
+    monkeypatch.setattr(
+        "pywinauto.keyboard.parse_keys", lambda keys, **_: [Key(k, pressed) for k in keys]
+    )
+    monkeypatch.setattr("pywinauto.keyboard.send_keys", sent.append)
+
+    with pytest.raises(UIFailed, match="another window is in front"):
+        App(pid=1).keys("ab", pause=0)
+    assert pressed == ["a"]
+    assert sent == ["{VK_SHIFT up}{VK_CONTROL up}{VK_MENU up}"]
+
+
+def test_wait_until_returns_the_first_true_answer():
+    answers = iter([None, [], "dialog"])
+
+    assert wait_until(lambda: next(answers), timeout=5, what="a dialog") == "dialog"
+
+
+def test_wait_until_stops_after_the_timeout():
+    with pytest.raises(UIFailed, match="waiting for a dialog"):
+        wait_until(lambda: None, timeout=0.3, what="a dialog")
+
+
+class Box:
+    """Stands in for a UIA element with a position on screen."""
+
+    def __init__(self, name, left, top, right, bottom):
+        self.name = name
+        self.place = SimpleNamespace(left=left, top=top, right=right, bottom=bottom)
+
+    def rectangle(self):
+        return self.place
+
+    def window_text(self):
+        return self.name
+
+
+def test_right_of_picks_the_nearest_field_on_the_label_row():
+    label = Box("Date", 10, 100, 50, 120)
+    date = Box("date field", 60, 98, 160, 122)
+    mode = Box("Net or Gross", 170, 98, 240, 122)
+    left = Box("No. field", 0, 98, 8, 122)
+    below = Box("Cust.Ref. field", 60, 130, 160, 152)
+
+    assert right_of(label, [mode, below, date, left]) is date
+
+
+def test_right_of_stops_when_the_row_is_empty():
+    with pytest.raises(UIFailed, match="no field to the right of 'Date'"):
+        right_of(Box("Date", 10, 100, 50, 120), [Box("below", 60, 130, 160, 152)])
