@@ -23,6 +23,7 @@ from image_to_cash.fakturama.formats import (
     MAIN_ADDRESS,
     NEW_INVOICE,
     NEW_ORDER,
+    PAYMENT_TERMS,
     ROLES,
     SECOND_ADDRESS,
     STANDARD_CODE,
@@ -240,24 +241,16 @@ class Flow:
     def create_debtor(self) -> None:
         """Save the image's customer as a Debtor, creating its payment method first if missing."""
         method = self.order.payment_method
+        self.payment_method()
+        # Opened after the method exists: an open Debtor editor never offers a method saved
+        # after it opened (smoke test). The combo lists each method's Description.
         self.screens.open_new_debtor()
-        # The combo lists each method's Description; the bot creates methods with Description
-        # equal to the name.
-        methods = self.screens.debtor_payment_methods()
-        if methods.count(method) > 1:
-            # Several exact payment methods: a person decides which one (brief 2.10.2).
-            raise ManualReview("Debtor", f"{methods.count(method)} payment methods are {method!r}")
-        if method not in methods:
-            log.info("Payment method %s does not exist: creating it", method)
-            # An open Debtor editor never offers a method saved after it opened (smoke test),
-            # so the empty editor is closed and a fresh one opened.
-            self.screens.close_new_debtor()
-            self.screens.create_payment_method(method, PAYMENT_CODES[method])
-            self.screens.open_new_debtor()
-            if method not in self.screens.debtor_payment_methods():
-                raise StepFailed(
-                    "Debtor", f"payment method {method!r} was saved but is not offered"
-                )
+        offered = self.screens.debtor_payment_methods().count(method)
+        if offered > 1:
+            # Another method with this Description: a person decides which one (brief 2.10.2).
+            raise ManualReview("Debtor", f"{offered} payment methods are {method!r}")
+        if offered == 0:
+            raise StepFailed("Debtor", f"payment method {method!r} exists but is not offered")
         expected = debtor_fields(self.order)
         try:
             self.screens.fill_debtor(self.order)
@@ -272,6 +265,30 @@ class Flow:
             shown[EMAIL] = expected[EMAIL]
         compare_debtor(shown, expected, "after Save")
         self.screens.close_editor(title)
+
+    def payment_method(self) -> None:
+        """Find the image's payment method in the terms of payment list (brief 2.10.1-2.10.2).
+
+        One method with the name and what the bot would create is reused; one with another
+        Description, code or terms, or several, stop for review; none is created.
+        """
+        method = self.order.payment_method
+        expected = {"Description": method, "Code": PAYMENT_CODES[method], **PAYMENT_TERMS}
+        found = self.screens.find_payment_methods(method)
+        if len(found) > 1:
+            raise ManualReview("Debtor", f"{len(found)} payment methods are named {method!r}")
+        if not found:
+            log.info("Payment method %s does not exist: creating it", method)
+            self.screens.create_payment_method(method, PAYMENT_CODES[method])
+            return
+        if wrong := {
+            field: found[0][field] for field in expected if found[0][field] != expected[field]
+        }:
+            raise ManualReview(
+                "Debtor",
+                f"payment method {method!r} shows {wrong}, the bot would create {expected}",
+            )
+        log.info("Payment method %s exists: reusing it", method)
 
     def lines(self) -> None:
         """Add the image's lines in order, each checked as it is made, then check the totals."""

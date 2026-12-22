@@ -19,6 +19,8 @@ ROLES = ("Invoice addr.", "Delivery addr.")
 # The VAT code the brief asks for, as a copied VAT holds it and as the VAT editor shows it.
 STANDARD_CODE = "S"
 STANDARD_RATE = f"{STANDARD_CODE} (Standard rate)"
+# A new payment method gets no cash discount and no payment days, as its editor shows them.
+PAYMENT_TERMS = {"Cash discount": "0%", "Discount Days": "0", "Net Days": "0"}
 
 
 def fakturama_date(day: date) -> str:

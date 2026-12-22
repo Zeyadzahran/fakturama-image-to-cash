@@ -16,6 +16,8 @@ ADDRESSES = ("No.", "First Name", "Name", "Company", "ZIP", "City", "Roles", "Ex
 PRODUCTS = ("Item No.", "Name", "Description", "Stock", "Price", "VAT")
 # Standard is true or false; Value is a fraction (0.19). The VAT code is not in the list.
 VATS = ("Standard", "Name", "Description", "Value")
+# The terms of payment list.
+PAYMENTS = ("Standard", "Name", "Description", "Discount", "Disc. Days", "Net Days")
 # Pos. is a row header and is not copied.
 ITEMS = (
     "Qty.",
@@ -121,6 +123,7 @@ HEADERS = (
     ("No.", "First Name", "Name", "Company", "ZIP", "City"),
     PRODUCTS,
     VATS,
+    PAYMENTS,
     (
         "Pos.",
         "Qty.",

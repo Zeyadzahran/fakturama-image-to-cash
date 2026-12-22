@@ -79,6 +79,18 @@ def document_row(number, reference):
     }
 
 
+# The image's payment method as the bot creates it, with its editor's code and terms.
+BANK_TRANSFER = {
+    "Standard": "false",
+    "Name": "Bank Transfer",
+    "Description": "Bank Transfer",
+    "Code": "Credit transfer",
+    "Cash discount": "0%",
+    "Discount Days": "0",
+    "Net Days": "0",
+}
+
+
 def tab_text(address):
     """An Order address tab as Fakturama shows it."""
     lines = [
@@ -101,6 +113,7 @@ class FakeScreens:
         self.header = {}
         self.searches = []  # rows of the address selector, one list per search
         self.addresses = {}
+        self.payment_methods = [BANK_TRANSFER]  # what the terms of payment list shows
         self.methods = []  # what the Payment combo offers, one list per New Debtor
         self.debtor = {}  # what the Debtor editor shows
         self.saved_debtor = None  # what it shows after Save; None: the same
@@ -160,8 +173,9 @@ class FakeScreens:
     def debtor_payment_methods(self):
         return self.methods.pop(0)
 
-    def close_new_debtor(self):
-        self.calls.append("close_new_debtor")
+    def find_payment_methods(self, name):
+        self.calls.append(f"find_payment_methods {name}")
+        return [dict(row) for row in self.payment_methods]
 
     def create_payment_method(self, name, code):
         self.calls.append(f"create_payment_method {name} {code}")
@@ -464,6 +478,7 @@ def test_a_missing_debtor_is_created_saved_once_and_selected_again(flow, creatin
     assert creating.calls == [
         "search_addresses Northstar Office GmbH",
         "cancel_selector",
+        "find_payment_methods Bank Transfer",
         "open_new_debtor",
         "fill_debtor",
         "save_debtor",
@@ -474,33 +489,64 @@ def test_a_missing_debtor_is_created_saved_once_and_selected_again(flow, creatin
     ]
 
 
-def test_a_missing_payment_method_is_created_in_a_fresh_debtor_editor(flow, creating):
-    creating.methods = [["Pay Cash"], ["Pay Cash", "Bank Transfer"]]
+def test_a_payment_method_like_the_bots_is_reused(flow, creating):
+    flow.debtor()
+
+    assert "create_payment_method" not in " ".join(creating.calls)
+    assert "fill_debtor" in creating.calls
+
+
+def test_a_missing_payment_method_is_created_before_the_debtor_editor_opens(flow, creating):
+    creating.payment_methods = []
 
     flow.debtor()
 
-    assert creating.calls[2:7] == [
-        "open_new_debtor",
-        "close_new_debtor",
+    assert creating.calls[2:6] == [
+        "find_payment_methods Bank Transfer",
         "create_payment_method Bank Transfer Credit transfer",
         "open_new_debtor",
         "fill_debtor",
     ]
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"Code": "Cash"},
+        {"Net Days": "14"},
+        {"Cash discount": "2%"},
+        {"Description": "Bank transfer, 14 days"},
+    ],
+)
+def test_a_payment_method_unlike_the_bots_stops_for_review(flow, creating, change):
+    creating.payment_methods = [BANK_TRANSFER | change]
+
+    with pytest.raises(ManualReview, match=f"'Bank Transfer' shows {change}"):
+        flow.debtor()
+    assert "open_new_debtor" not in creating.calls
+    assert "create_payment_method" not in " ".join(creating.calls)
+
+
 def test_two_payment_methods_with_the_images_name_stop_for_review(flow, creating):
+    creating.payment_methods = [BANK_TRANSFER, BANK_TRANSFER | {"Standard": "true"}]
+
+    with pytest.raises(ManualReview, match="2 payment methods are named 'Bank Transfer'"):
+        flow.debtor()
+    assert "open_new_debtor" not in creating.calls
+
+
+def test_two_methods_offered_with_the_images_description_stop_for_review(flow, creating):
     creating.methods = [["Bank Transfer", "Pay Cash", "Bank Transfer"]]
 
     with pytest.raises(ManualReview, match="2 payment methods are 'Bank Transfer'"):
         flow.debtor()
     assert "fill_debtor" not in creating.calls
-    assert "create_payment_method" not in " ".join(creating.calls)
 
 
-def test_a_payment_method_not_offered_after_saving_it_stops(flow, creating):
-    creating.methods = [["Pay Cash"], ["Pay Cash"]]
+def test_a_payment_method_not_offered_stops(flow, creating):
+    creating.methods = [["Pay Cash"]]
 
-    with pytest.raises(StepFailed, match="'Bank Transfer' was saved but is not offered"):
+    with pytest.raises(StepFailed, match="'Bank Transfer' exists but is not offered"):
         flow.debtor()
     assert "fill_debtor" not in creating.calls
 

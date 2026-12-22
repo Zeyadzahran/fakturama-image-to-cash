@@ -22,6 +22,7 @@ from image_to_cash.fakturama.formats import (
     MAIN_ADDRESS,
     NEW_INVOICE,
     NEW_ORDER,
+    PAYMENT_TERMS,
     ROLES,
     SECOND_ADDRESS,
     STANDARD_RATE,
@@ -35,6 +36,7 @@ from image_to_cash.fakturama.grids import (
     ADDRESSES,
     DOCUMENTS,
     ITEMS,
+    PAYMENTS,
     PRODUCTS,
     VATS,
     parse_row,
@@ -44,13 +46,14 @@ from image_to_cash.order.model import Address, Item, Order
 ADDRESS_TABS = ("Invoice addr.", "Delivery addr.")
 NEW_DEBTOR = "New Debtor"
 NEW_PAYMENT = "New Term of Payment"
+# The Data tree node of the payment methods list, and its view's tab title.
+PAYMENT_LIST = "terms of payment"
+# UIA names the payment code combo by its untranslated resource key.
+PAYMENT_CODE = "!editorPaymentPaymentcode!"
 NEW_VAT = "New TAX Rate"
 NEW_PRODUCT = "New product"
 # The totals under an Order's or Invoice's Items, by their field names.
 TOTALS = ("Total Net", "Discount", "VAT", "Total")
-
-# A new payment method gets no cash discount and no payment days.
-PAYMENT_TERMS = {"Cash discount": "0%", "Discount Days": "0", "Net Days": "0"}
 
 # What UIA shows inside a NatTable grid: its scroll bars and nothing else.
 SCROLL_PARTS = {"ScrollBar", "Button", "Thumb"}
@@ -167,7 +170,7 @@ class Screens:
         app.set_text(find(self.open_view("Documents"), None, "Edit"), "", commit="")
 
     def open_view(self, name: str) -> BaseWrapper:
-        """Show one of the lists under Data (Documents, VATs, Products) and return its view."""
+        """Show a list under Data (Documents, VATs, Products, terms of payment); return its view."""
         app = self.app
         app.front()
         app.click(find(app.main(), name, "Text"))
@@ -547,6 +550,27 @@ class Screens:
         self.app.click(find(self.app.show(NEW_DEBTOR), "Miscellaneous", "TabItem"))
         return combo_items(find(self.app.editor(NEW_DEBTOR), "Payment", "ComboBox"))
 
+    def find_payment_methods(self, name: str) -> list[dict[str, str]]:
+        """The payment methods named name; one alone also gets its Code and terms, which only
+        its editor shows."""
+        app = self.app
+        view = self.open_view(PAYMENT_LIST)
+        app.set_text(find(view, None, "Edit"), name, commit="")
+        pane = grid_pane(view)
+        rows = app.read_rows(pane, PAYMENTS, "Name")
+        found = [row for row in rows if row["Name"] == name]
+        if len(found) == 1:
+            # Reading the rows moved the selection to the last one.
+            app.click_at(app.grid(pane).point(0, "Name"))
+            app.keys("^{HOME}")
+            app.click_at(app.grid(pane).point(rows.index(found[0]), "Name"), double=True)
+            editor = app.editor(name, timeout=10)
+            found[0]["Code"] = read_value(find(editor, PAYMENT_CODE, "ComboBox")).strip()
+            found[0] |= {field: read_value(find(editor, field, "Edit")) for field in PAYMENT_TERMS}
+            self.close_editor(name)
+        app.set_text(find(self.open_view(PAYMENT_LIST), None, "Edit"), "", commit="")
+        return found
+
     def create_payment_method(self, name: str, code: str) -> None:
         """Save a payment method with Name and Description name, the payment code, no terms."""
         app = self.app
@@ -562,8 +586,7 @@ class Screens:
         editor = app.editor(NEW_PAYMENT)
         app.set_text(find(editor, "Name", "Edit"), name)
         app.set_text(find(editor, "Description", "Edit"), name)
-        # UIA names this combo by its untranslated resource key.
-        app.select(find(editor, "!editorPaymentPaymentcode!", "ComboBox"), code)
+        app.select(find(editor, PAYMENT_CODE, "ComboBox"), code)
         terms = {field: read_value(find(editor, field, "Edit")) for field in PAYMENT_TERMS}
         if terms != PAYMENT_TERMS:
             raise UIFailed(f"the new payment method has the terms {terms}")
@@ -722,9 +745,6 @@ class Screens:
             # The warning can also open on Save; it is the reason, not "no sign of a save".
             self.raise_duplicate_contact()
             raise
-
-    def close_new_debtor(self) -> None:
-        self.close_editor(NEW_DEBTOR)
 
 
 def address_icons(editor: BaseWrapper) -> list[BaseWrapper]:
