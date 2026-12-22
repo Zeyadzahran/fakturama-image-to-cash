@@ -228,10 +228,7 @@ class App:
         raise UIFailed(problem)
 
     def select(self, combo: BaseWrapper, text: str) -> None:
-        """Pick the combo item that reads text with real keys, then read the combo back.
-
-        UIA's own select changes what the combo shows, but Fakturama loses it on Save.
-        """
+        """Pick the combo item that reads text with real keys, then read the combo back."""
         items = combo_items(combo)
         if items.count(text) != 1:
             raise NotOffered(f"{items.count(text)} items {text!r} in the list {items}")

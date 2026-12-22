@@ -107,7 +107,6 @@ Each problem's cause and the other options I considered are in [docs/challenges.
 | Ctrl+C with no row selected opens a modal "Internal Error" | An empty grid is judged from the picture, taken twice, never by copying |
 | Down on the last Items row jumps to the first row | Rows are copied until a copy repeats the previous or the first row |
 | The product selector adds a line and closes once its search leaves one product | The SKU is pasted in one go. If the selector stays open, the exact row is picked and copied again before OK. |
-| A combo item chosen through UIA shows, but is lost on Save | Combo items are picked with real keys |
 | Typed dates come out scrambled | Dates are pasted |
 | Save fails with "Failed to persist contents of part" while the Delivery address tab is selected | The Invoice address tab is selected again after the addresses are read |
 | A `.test` e-mail address is dropped on Save | Reported as a warning |
