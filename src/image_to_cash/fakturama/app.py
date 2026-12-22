@@ -158,10 +158,15 @@ class App:
         commit is Tab, or Ctrl+Tab in a multi-line field where Tab is typed as text.
         """
         expected = text if expected is None else expected
+        problem = ""
         for _attempt in range(2):
             self.click(control)
             # A click that misses (field scrolled away) must not type over another field.
-            wait_until(control.has_keyboard_focus, 1, "the field to take the focus")
+            try:
+                wait_until(control.has_keyboard_focus, 1, "the field to take the focus")
+            except UIFailed as error:
+                problem = str(error)
+                continue
             self.keys("^a")
             if paste:
                 clipboard.put(text)
@@ -176,8 +181,8 @@ class App:
                 )
                 return
             except UIFailed:
-                pass
-        raise UIFailed(f"typed {text!r} but the field shows {read_value(control)!r}")
+                problem = f"typed {text!r} but the field shows {read_value(control)!r}"
+        raise UIFailed(problem)
 
     def select(self, combo: BaseWrapper, text: str) -> None:
         """Pick the combo item that reads text with real keys, then read the combo back.
