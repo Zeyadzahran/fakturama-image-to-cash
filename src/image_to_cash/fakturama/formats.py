@@ -1,8 +1,11 @@
 """How Fakturama shows values as text. No pywinauto here, so the flow can use it offline."""
 
 import re
+from dataclasses import dataclass
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
+from image_to_cash.errors import UIFailed
 from image_to_cash.order.model import Address
 
 # The address tabs of a Debtor editor, and the roles in its address type popup.
@@ -34,3 +37,54 @@ def address_matches(shown: str, company: str, person: str, address: Address) -> 
         and re.fullmatch(rf"[A-Z]{{2}}-{re.escape(zip_city)}", lines[3]) is not None
         and lines[4] == address.country
     )
+
+
+CENT = Decimal("0.01")
+
+
+def parse_money(text: str) -> Decimal:
+    """An amount as Fakturama shows it: €1,234.50 in a field, EUR 675 in a copied cell, 297.5 in
+    a copied product price. Another currency stops the run, because the brief's order is in EUR.
+
+    Rounded to cents as the documents show it: a copied line total can hold more digits
+    (3 x 33.33 less 10 % is 89.991).
+    """
+    match = re.fullmatch(r"(?:€|EUR )?(-?[\d,]+(?:\.\d+)?)", text.strip())
+    if not match:
+        raise UIFailed(f"not an amount in EUR: {text!r}")
+    return Decimal(match[1].replace(",", "")).quantize(CENT, ROUND_HALF_UP)
+
+
+def parse_discount(text: str) -> Decimal:
+    """A copied Items discount as a percentage: -0.1 is 10 %, empty is 0."""
+    try:
+        return -Decimal(text or "0") * 100
+    except InvalidOperation:
+        raise UIFailed(f"not a discount: {text!r}") from None
+
+
+@dataclass(frozen=True)
+class Vat:
+    name: str
+    rate: Decimal  # in percent, e.g. 19
+    code: str
+
+
+def parse_vat(text: str) -> Vat:
+    """A VAT as a copied cell holds it: Fakturama copies the whole object, e.g.
+    VAT taxValue: [0.19] ... code: [S] description: [VAT 19%] name: [VAT 19%] ...
+    """
+    fields = dict(re.findall(r"(\w+): \[([^\]]*)\]", text))
+    if not text.startswith("VAT ") or not {"taxValue", "code", "name"} <= fields.keys():
+        raise UIFailed(f"not a copied VAT: {text[:80]!r}")
+    return Vat(fields["name"], Decimal(fields["taxValue"]) * 100, fields["code"])
+
+
+def vat_name(rate: Decimal) -> str:
+    """The name the bot gives a VAT rate: VAT 19%, never VAT 19.0%, so a rate has one name."""
+    return f"VAT {rate.normalize():f}%"
+
+
+def gross_price(net: Decimal, rate: Decimal) -> Decimal:
+    """A product's master price: Fakturama's product editor takes the gross (brief rule)."""
+    return (net * (1 + rate / 100)).quantize(CENT, ROUND_HALF_UP)

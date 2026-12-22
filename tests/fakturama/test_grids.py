@@ -8,6 +8,8 @@ from image_to_cash.fakturama.grids import (
     ADDRESSES,
     DOCUMENTS,
     ITEMS,
+    PRODUCTS,
+    VATS,
     Grid,
     Word,
     header_height,
@@ -31,6 +33,15 @@ VAT = (
     "modified: [null] id: [1] deleted: [false] validFrom: [Mon Dec 21 00:00:00 EET 2026] "
     "validTo: [null]"
 )
+# Rows of the Products and VATs lists, copied on 2026-12-22.
+VAT_19 = (
+    "VAT taxValue: [0.19] salesEqualizationTax: [null] code: [S] description: [VAT 19%] "
+    "name: [VAT 19%] dateAdded: [Tue Dec 22 00:00:00 EET 2026] modifiedBy: [Zeyad] "
+    "modified: [null] id: [2] deleted: [false] validFrom: [Tue Dec 22 00:00:00 EET 2026] "
+    "validTo: [null]"
+)
+PRODUCT_ROW = f"FO-A\tField order A\tnull\tnull\t297.5\t{VAT_19}"
+VAT_ROW = "false\tVAT 19%\tVAT 19%\t0.19"
 ITEM_ROW = f"2.00\tCHR-ERG-01\tnull\tErgonomic Desk Chair\t\t{VAT}\tEUR 250\t-0.1\tEUR 450"
 
 
@@ -57,6 +68,15 @@ def test_item_row_keeps_the_vat_object_and_empty_cells():
     assert row["Picture"] == row["Description"] == ""
     assert "code: [E]" in row["VAT"]
     assert (row["U.Price"], row["Discount"], row["Price"]) == ("EUR 250", "-0.1", "EUR 450")
+
+
+def test_product_and_vat_rows():
+    product = parse_row(PRODUCT_ROW, PRODUCTS)
+    vat = parse_row(VAT_ROW, VATS)
+
+    assert (product["Item No."], product["Description"], product["Price"]) == ("FO-A", "", "297.5")
+    assert "code: [S]" in product["VAT"]
+    assert (vat["Name"], vat["Value"]) == ("VAT 19%", "0.19")
 
 
 def test_a_changed_copy_format_stops_the_run():
