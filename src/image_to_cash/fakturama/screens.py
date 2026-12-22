@@ -25,6 +25,7 @@ from image_to_cash.fakturama.formats import (
     ROLES,
     SECOND_ADDRESS,
     STANDARD_RATE,
+    currency_code,
     fakturama_date,
     fakturama_discount,
     fakturama_money,
@@ -66,6 +67,8 @@ class Screens:
         self.app = app
         # The fields read back since the last screenshot, boxed on it.
         self.marks: dict[str, BaseWrapper] = {}
+        # The workspace's currency, once read_currency has read it; amounts are typed in it.
+        self.currency = "EUR"
 
     def read(self, control: BaseWrapper, name: str) -> str:
         """A field's value, remembered so the next screenshot boxes it."""
@@ -234,7 +237,11 @@ class Screens:
         app.select(find(editor, "VAT", "ComboBox"), vat)
         # Set after the VAT: changing the VAT keeps the gross price (smoke test), but the price
         # is read back last either way.
-        app.set_text(field_after_label(editor, "Price (gross)"), f"{gross}", fakturama_money(gross))
+        app.set_text(
+            field_after_label(editor, "Price (gross)"),
+            f"{gross}",
+            fakturama_money(gross, self.currency),
+        )
         # Compared as amounts: the cost price shows €0.00 at first and 0 once a price is set.
         shown = {
             "cost price (net)": read_value(field_after_label(editor, "cost price (net)")),
@@ -249,6 +256,16 @@ class Screens:
         self.app.front()
         find(self.app.main(), "Create: New Order", "Button").invoke()
         return read_value(field_after_label(self.app.editor(NEW_ORDER), "No."))
+
+    def read_currency(self, title: str) -> str:
+        """The workspace's currency, from the Total of the Order or Invoice named title.
+
+        A workspace has one currency, and every money field shows its symbol, also the €0.00 of
+        a New Order that nothing has been typed into yet.
+        """
+        editor = self.app.show(title)
+        self.currency = currency_code(self.read(find(editor, "Total", "Edit"), "Total"))
+        return self.currency
 
     def open_common_data(self, editor: BaseWrapper) -> None:
         """Open the document's "common data" section (Cust.Ref., addresses) if it is closed.
@@ -467,7 +484,9 @@ class Screens:
         )
         app.set_text(field_after_label(editor, "at"), fakturama_date(day), paste=True)
         # Ticking paid fills Value with the total; it is typed anyway and read back.
-        app.set_text(find(editor, "Value", "Edit"), f"{value}", fakturama_money(value))
+        app.set_text(
+            find(editor, "Value", "Edit"), f"{value}", fakturama_money(value, self.currency)
+        )
 
     def set_payment(self, title: str, method: str) -> None:
         """Pick the payment method in the Invoice's combo next to paid, with real keys.
@@ -508,7 +527,7 @@ class Screens:
         editor = self.app.show(title)
         combo = find(editor, "Shipping", "ComboBox")
         field = right_of(combo, editor.descendants(control_type="Edit"))
-        self.app.set_text(field, f"{amount}", fakturama_money(amount))
+        self.app.set_text(field, f"{amount}", fakturama_money(amount, self.currency))
 
     def save(self, title: str) -> str:
         """Save the Order or Invoice named title once and return its number."""

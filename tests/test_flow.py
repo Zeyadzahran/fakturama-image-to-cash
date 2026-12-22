@@ -118,6 +118,7 @@ class FakeScreens:
         self.after_save = {}  # what a saved Invoice shows other than before Save
         self.crash_after_save = None  # a title whose Save works but is never confirmed
         self.save_fails = False
+        self.currency = "EUR"  # what every document's Total shows
 
     def screenshot(self, path):
         self.shots.append(path.name)
@@ -211,6 +212,10 @@ class FakeScreens:
 
     def read_totals(self, title):
         return dict(self.totals)
+
+    def read_currency(self, title):
+        self.calls.append(f"read_currency {title}")
+        return self.currency
 
     def find_documents(self, reference, show="Orders"):
         self.calls.append(f"find_documents {reference}")
@@ -369,6 +374,33 @@ def test_more_documents_than_one_run_makes_stop_for_review(flow, screens, docume
 def test_the_header_keeps_the_proposed_number(flow, screens):
     assert flow.order_header() == "PO000012"
     assert screens.header["Date"] == "Jul 14, 2026"
+
+
+def test_a_workspace_in_another_currency_stops_before_the_header_is_typed(flow, screens):
+    screens.currency = "USD"
+
+    with pytest.raises(ManualReview, match="image is in EUR, the Fakturama workspace in USD"):
+        flow.order_header()
+    assert screens.calls == ["new_order", "read_currency New Order", "close_editor New Order"]
+
+
+def test_a_new_order_that_cannot_close_is_a_warning_and_the_review_stays(flow, screens):
+    screens.currency = "USD"
+
+    def cannot_close(title):
+        raise UIFailed("'New Order' has unsaved changes")
+
+    screens.close_editor = cannot_close
+
+    with pytest.raises(ManualReview, match="workspace in USD"):
+        flow.order_header()
+    assert flow.warnings == ["the New Order stays open: 'New Order' has unsaved changes"]
+
+
+def test_the_image_currency_is_the_workspaces_not_always_eur(flow, screens, order):
+    order.currency = screens.currency = "USD"
+
+    assert flow.order_header() == "PO000012"
 
 
 def test_a_header_field_that_did_not_take_the_value_stops(flow, screens):
@@ -760,6 +792,7 @@ def test_the_invoice_is_checked_paid_and_saved_once(flow, ordered):
 
     assert ordered.calls == [
         "create_invoice PO000012",
+        "read_currency New Invoice",
         "order_addresses New Invoice",
         "set_paid New Invoice 2026-07-18 678.30",
         "save New Invoice",
@@ -895,9 +928,10 @@ def test_a_run_stopped_after_saving_the_order_resumes_at_the_invoice(
 
     assert result.status == "done"
     assert stocked.documents == {"Orders": ["PO000012"], "Invoices": ["INV000007"]}
-    assert stocked.calls[:3] == [
+    assert stocked.calls[:4] == [
         "find_documents WEB-2026-0714-A17",
         "open_document Orders PO000012",
+        "read_currency PO000012",
         "order_addresses PO000012",
     ]
     assert "new_order" not in stocked.calls
@@ -908,6 +942,15 @@ def test_an_existing_order_that_differs_stops_for_review(flow, screens, order):
     screens.editors["PO000012"]["Price mode"] = "Gross"
 
     with pytest.raises(ManualReview, match="Order check"):
+        flow.run()
+    assert "create_invoice PO000012" not in screens.calls
+
+
+def test_an_existing_order_in_another_currency_stops_before_the_invoice(flow, screens, order):
+    saved_order(screens, order)
+    screens.currency = "GBP"
+
+    with pytest.raises(ManualReview, match=r"\[Order check\] the image is in EUR"):
         flow.run()
     assert "create_invoice PO000012" not in screens.calls
 

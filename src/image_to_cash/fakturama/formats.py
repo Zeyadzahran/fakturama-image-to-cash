@@ -57,22 +57,46 @@ def address_matches(shown: str, company: str, person: str, address: Address) -> 
 CENT = Decimal("0.01")
 
 
+# A workspace has one currency (File > Preferences > General > Currency locale). Fields show
+# its symbol (€570.00), copied Items cells its code (EUR 675).
+CURRENCIES = {"€": "EUR", "$": "USD", "£": "GBP"}
+MONEY = re.compile(r"(?P<currency>[€$£]|[A-Z]{3} )?(?P<amount>-?[\d,]+(?:\.\d+)?)")
+
+
 def parse_money(text: str) -> Decimal:
     """An amount as Fakturama shows it: €1,234.50 in a field, EUR 675 in a copied cell, 297.5 in
-    a copied product price. Another currency stops the run, because the brief's order is in EUR.
+    a copied product price. An unknown currency stops the run.
+
+    The currency itself is not compared here: the flow checks once, before anything is saved,
+    that the workspace's currency is the image's.
 
     Rounded to cents as the documents show it: a copied line total can hold more digits
     (3 x 33.33 less 10 % is 89.991).
     """
-    match = re.fullmatch(r"(?:€|EUR )?(-?[\d,]+(?:\.\d+)?)", text.strip())
+    match = MONEY.fullmatch(text.strip())
     if not match:
-        raise UIFailed(f"not an amount in EUR: {text!r}")
-    return Decimal(match[1].replace(",", "")).quantize(CENT, ROUND_HALF_UP)
+        raise UIFailed(f"not an amount: {text!r}")
+    if match["currency"]:
+        currency_code(text)
+    return Decimal(match["amount"].replace(",", "")).quantize(CENT, ROUND_HALF_UP)
 
 
-def fakturama_money(amount: Decimal) -> str:
+def currency_code(text: str) -> str:
+    """The currency of an amount as Fakturama shows it: €0.00 is EUR, EUR 675 is EUR."""
+    match = MONEY.fullmatch(text.strip())
+    if not match or not match["currency"]:
+        raise UIFailed(f"no currency in {text!r}")
+    shown = match["currency"].strip()
+    code = CURRENCIES.get(shown, shown)
+    if code not in CURRENCIES.values():
+        raise UIFailed(f"unknown currency {shown!r} in {text!r}")
+    return code
+
+
+def fakturama_money(amount: Decimal, currency: str = "EUR") -> str:
     """An amount as a money field shows it: €1,234.50."""
-    return f"€{amount:,.2f}"
+    symbol = next(symbol for symbol, code in CURRENCIES.items() if code == currency)
+    return f"{symbol}{amount:,.2f}"
 
 
 def fakturama_discount(pct: Decimal) -> str:

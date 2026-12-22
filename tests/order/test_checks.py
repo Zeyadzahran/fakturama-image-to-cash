@@ -63,11 +63,10 @@ def test_gross_that_is_not_net_plus_vat_stops(order):
         check(order)
 
 
-def test_other_currency_stops(order):
+def test_another_currency_is_left_to_the_workspace_check(order):
     order.currency = "USD"
 
-    with pytest.raises(ManualReview, match="currency is USD"):
-        check(order)
+    check(order)
 
 
 def test_unmapped_payment_method_stops(order):

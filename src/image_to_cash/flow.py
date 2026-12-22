@@ -184,6 +184,14 @@ class Flow:
         """Open a New Order, keep its proposed No., and fill date, reference and Net."""
         with self.step("Order header"):
             number = self.screens.new_order()
+            # Read before anything is typed, so nothing is saved in another currency.
+            if problem := self.currency_problem(NEW_ORDER):
+                try:
+                    # Closed while untouched, so a rerun finds one New Order, not two.
+                    self.screens.close_editor(NEW_ORDER)
+                except UIFailed as error:
+                    self.warn(f"the New Order stays open: {error}")
+                raise ManualReview("Order header", problem)
             self.screens.fill_order_header(self.order.order_date, self.order.reference)
             expected = {
                 "No.": number,
@@ -325,6 +333,9 @@ class Flow:
     def check_document(self, title: str, step: str, stop: type[RunStopped]) -> None:
         """The Order or Invoice named title shows the image: header, addresses, lines, totals."""
         order = self.order
+        # An Order found in Documents is checked before its Invoice is made.
+        if problem := self.currency_problem(title):
+            raise ManualReview(step, problem)
         shown = self.screens.read_document(title)
         # An Invoice's own Date is today; it keeps the Order's date as Order Date.
         date_field = "Order Date" if "Order Date" in shown else "Date"
@@ -338,6 +349,14 @@ class Flow:
         self.check_addresses(title, step, stop)
         self.check_items(title, step, stop)
 
+    def currency_problem(self, title: str) -> str | None:
+        """Why the workspace's currency, as the document named title shows it, does not fit
+        the image; None if it is the image's currency."""
+        workspace = self.screens.read_currency(title)
+        if workspace != self.order.currency:
+            return f"the image is in {self.order.currency}, the Fakturama workspace in {workspace}"
+        return None
+
     def check_paid(self, title: str, step: str, stop: type[RunStopped]) -> None:
         """The Invoice has the image's payment method and is paid on the image's date with its
         whole total, or left unpaid."""
@@ -347,7 +366,7 @@ class Flow:
             expected |= {
                 "paid": "yes",
                 "at": fakturama_date(order.payment_date),
-                "Value": fakturama_money(order.gross_total),
+                "Value": fakturama_money(order.gross_total, order.currency),
             }
         shown = self.screens.read_document(title)
         if wrong := {
@@ -397,11 +416,11 @@ class Flow:
             if wrong := line_differences(line, item):
                 raise stop(step, f"the line {line['Item No.']} shows {wrong} for {item.sku}")
         expected = {
-            "Total Net": fakturama_money(order.net_total),
+            "Total Net": fakturama_money(order.net_total, order.currency),
             "Discount": fakturama_discount(order.order_discount_pct),
-            "Shipping": fakturama_money(order.shipping_net),
-            "VAT": fakturama_money(order.vat_total),
-            "Total": fakturama_money(order.gross_total),
+            "Shipping": fakturama_money(order.shipping_net, order.currency),
+            "VAT": fakturama_money(order.vat_total, order.currency),
+            "Total": fakturama_money(order.gross_total, order.currency),
         }
         if (totals := self.screens.read_totals(title)) != expected:
             raise stop(step, f"the totals show {totals}, expected {expected}")
