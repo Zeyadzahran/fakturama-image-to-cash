@@ -228,9 +228,36 @@ class Screens:
         find(self.app.main(), "Create: New Order", "Button").invoke()
         return read_value(field_after_label(self.app.editor(NEW_ORDER), "No."))
 
+    def open_common_data(self, editor: BaseWrapper) -> None:
+        """Open the document's "common data" section (Cust.Ref., addresses) if it is closed.
+
+        A new workspace starts with it closed. Its title bar is a pane with no name, the one
+        just above the Items table; a click on its title opens it.
+        """
+        if editor.descendants(title="Cust.Ref.", control_type="Edit"):
+            return
+        items = find(editor, "Items", "Text").rectangle()
+        bars = [
+            pane.rectangle()
+            for pane in editor.descendants(control_type="Pane")
+            if pane.rectangle().bottom <= items.top
+            and pane.rectangle().height() < 40
+            and pane.rectangle().width() > 500
+        ]
+        if not bars:
+            raise UIFailed("no 'common data' title bar above the Items table")
+        bar = max(bars, key=lambda bar: bar.top)
+        self.app.click_at((bar.left + 40, (bar.top + bar.bottom) // 2))
+        wait_until(
+            lambda: editor.descendants(title="Cust.Ref.", control_type="Edit"),
+            3,
+            "the common data section to open",
+        )
+
     def fill_order_header(self, order_date: date, reference: str) -> None:
         app = self.app
         editor = app.editor(NEW_ORDER)
+        self.open_common_data(editor)
         # Typing into the segmented Date field scrambles it; pasting works.
         app.set_text(field_after_label(editor, "Date"), fakturama_date(order_date), paste=True)
         app.set_text(find(editor, "Cust.Ref.", "Edit"), reference)
@@ -239,6 +266,7 @@ class Screens:
     def read_document(self, title: str) -> dict[str, str]:
         """The header of the Order or Invoice named title, and an Invoice's payment fields."""
         editor = self.app.show(title)
+        self.open_common_data(editor)
         fields = {
             "No.": self.read(field_after_label(editor, "No."), "No."),
             "Date": self.read(field_after_label(editor, "Date"), "Date"),
@@ -304,6 +332,7 @@ class Screens:
         """The text of an Order's or Invoice's address tabs; "" for a missing tab."""
         app = self.app
         editor = app.show(title)
+        self.open_common_data(editor)
         shown = {}
         for name in ADDRESS_TABS:
             if not (tab := editor.descendants(title=name, control_type="TabItem")):
