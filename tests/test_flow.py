@@ -2,6 +2,7 @@ from decimal import Decimal
 
 import pytest
 
+from image_to_cash.compare import EMAIL, debtor_fields
 from image_to_cash.errors import (
     DuplicateContact,
     FollowUpExists,
@@ -11,7 +12,7 @@ from image_to_cash.errors import (
     StepFailed,
     UIFailed,
 )
-from image_to_cash.flow import EMAIL, Existing, Flow, Result, debtor_fields
+from image_to_cash.flow import Existing, Flow, Result
 
 NORTHSTAR = {
     "No.": "CUST000001",
@@ -601,15 +602,6 @@ def test_fakturamas_duplicate_warning_on_save_also_stops_for_review(flow, creati
 
     with pytest.raises(ManualReview, match="Fakturama warns: There is already a contact"):
         flow.debtor()
-
-
-def test_one_address_for_both_roles_stays_on_the_main_address(order):
-    order.delivery = order.billing
-
-    fields = debtor_fields(order)
-
-    assert fields["Main address: address type"] == "Invoice addr.,Delivery addr."
-    assert not any(field.startswith("additional address") for field in fields)
 
 
 VAT_19 = {
