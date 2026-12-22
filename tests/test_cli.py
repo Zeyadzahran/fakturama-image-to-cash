@@ -1,0 +1,72 @@
+import pytest
+
+from image_to_cash import cli
+from image_to_cash.errors import ManualReview, StepFailed, UIFailed
+from image_to_cash.flow import Result
+
+
+@pytest.fixture
+def image(tmp_path):
+    path = tmp_path / "order.PNG"
+    path.write_bytes(b"png")
+    return path
+
+
+def main(tmp_path, image, outcome, monkeypatch, *extra):
+    def fake_run(image, run_dir, replay):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(cli, "run", fake_run)
+    code = cli.main([str(image), "--runs", str(tmp_path / "runs"), *extra])
+    (run_dir,) = (tmp_path / "runs").iterdir()
+    return code, run_dir
+
+
+DONE = Result("done", "PO000012", "INV000007", [])
+
+
+@pytest.mark.parametrize(
+    ("outcome", "code", "last_line"),
+    [
+        (DONE, 0, "done: PO000012 and INV000007"),
+        (ManualReview("Debtor", "2 exact matches"), 2, "Stopped for review at Debtor"),
+        (StepFailed("Save Order", "no sign"), 1, "Failed at Save Order: no sign"),
+        (KeyError("Total"), 1, "Unexpected error"),
+    ],
+)
+def test_the_exit_code_and_log_tell_how_the_run_ended(
+    tmp_path, image, monkeypatch, outcome, code, last_line
+):
+    got, run_dir = main(tmp_path, image, outcome, monkeypatch)
+
+    assert got == code
+    assert (run_dir / "image.png").read_bytes() == b"png"
+    assert last_line in (run_dir / "run.log").read_text(encoding="utf-8")
+
+
+def test_an_unexpected_error_keeps_its_traceback_in_the_log(tmp_path, image, monkeypatch):
+    _, run_dir = main(tmp_path, image, KeyError("Total"), monkeypatch)
+
+    assert "Traceback" in (run_dir / "run.log").read_text(encoding="utf-8")
+
+
+def test_a_missing_image_is_a_usage_error_with_exit_code_1(tmp_path, capsys):
+    with pytest.raises(SystemExit) as stop:
+        cli.main([str(tmp_path / "missing.png")])
+
+    assert stop.value.code == 1
+    assert "is not a file" in capsys.readouterr().err
+
+
+def test_fakturama_not_ready_fails_the_preflight(tmp_path, image, monkeypatch, order):
+    monkeypatch.setattr(cli, "extract", lambda image, run_dir, replay: order)
+
+    def no_fakturama():
+        raise UIFailed("Fakturama is not open")
+
+    monkeypatch.setattr(cli, "connect", no_fakturama)
+
+    with pytest.raises(StepFailed, match=r"\[Preflight\] Fakturama is not open"):
+        cli.run(image, tmp_path, None)
