@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
+from decimal import Decimal
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -9,8 +10,10 @@ from image_to_cash.fakturama.formats import (
     MAIN_ADDRESS,
     ROLES,
     SECOND_ADDRESS,
+    STANDARD_RATE,
     address_matches,
     fakturama_date,
+    vat_name,
 )
 from image_to_cash.order.checks import PAYMENT_CODES
 from image_to_cash.order.matching import match_exact
@@ -165,6 +168,29 @@ class Flow:
             shown[EMAIL] = expected[EMAIL]
         compare_debtor(shown, expected, "after Save")
         self.screens.close_editor(title)
+
+    def vat(self, rate: Decimal) -> str:
+        """Find or create the VAT for a rate and return its Description, which the product
+        editor's VAT combo lists. One VAT with the name, the rate and code S is used."""
+        name = vat_name(rate)
+        with self.step("VAT"):
+            vats = self.screens.find_vats(name)
+            created = not vats
+            if created:
+                self.screens.create_vat(name, rate)
+                vats = self.screens.find_vats(name)
+                if not vats:
+                    raise StepFailed("VAT", f"the saved VAT {name!r} is not in the VATs list")
+            # On a VAT the bot just made, a difference is its own failure.
+            stop = StepFailed if created else ManualReview
+            if len(vats) > 1:
+                raise stop("VAT", f"{len(vats)} VATs are named {name!r}")
+            vat = vats[0]
+            if Decimal(vat["Value"]) * 100 != rate or vat["Code"] != STANDARD_RATE:
+                raise stop(
+                    "VAT", f"{name!r} has the value {vat['Value']} and the code {vat['Code']!r}"
+                )
+        return vat["Description"]
 
     def check_order_addresses(self, stop: type[RunStopped]) -> None:
         """Both address tabs of the Order must show the image's addresses."""

@@ -1,4 +1,5 @@
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 from pywinauto import Desktop
@@ -15,8 +16,14 @@ from image_to_cash.fakturama.controls import (
     row_after_label,
     wait_until,
 )
-from image_to_cash.fakturama.formats import MAIN_ADDRESS, ROLES, SECOND_ADDRESS, fakturama_date
-from image_to_cash.fakturama.grids import ADDRESSES, DOCUMENTS, parse_row
+from image_to_cash.fakturama.formats import (
+    MAIN_ADDRESS,
+    ROLES,
+    SECOND_ADDRESS,
+    STANDARD_RATE,
+    fakturama_date,
+)
+from image_to_cash.fakturama.grids import ADDRESSES, DOCUMENTS, VATS, parse_row
 from image_to_cash.order.model import Address, Order
 
 NEW_ORDER = "New Order"
@@ -24,6 +31,7 @@ SELECTOR = "Select the address"
 ADDRESS_TABS = ("Invoice addr.", "Delivery addr.")
 NEW_DEBTOR = "New Debtor"
 NEW_PAYMENT = "New Term of Payment"
+NEW_VAT = "New TAX Rate"
 
 # A new payment method gets no cash discount and no payment days.
 PAYMENT_TERMS = {"Cash discount": "0%", "Discount Days": "0", "Net Days": "0"}
@@ -48,11 +56,7 @@ class Screens:
     def find_documents(self, reference: str) -> dict[str, list[dict[str, str]]]:
         """The Orders and the Invoices whose Cust.Ref. is exactly reference."""
         app = self.app
-        app.front()
-        app.click(find(app.main(), "Documents", "Text"))
-        view = wait_until(
-            lambda: app.main().descendants(title="Documents", control_type="Tab"), 5, "Documents"
-        )[0]
+        view = self.open_view("Documents")
         found = {}
         for node in ("Orders", "Invoices"):
             app.click(find(view, node, "TreeItem"))
@@ -68,6 +72,50 @@ class Screens:
             found[node] = [row for row in rows if row["Cust.Ref."] == reference]
         app.set_text(find(view, None, "Edit"), "", commit="")
         return found
+
+    def open_view(self, name: str) -> BaseWrapper:
+        """Show one of the lists under Data (Documents, VATs, Products) and return its view."""
+        app = self.app
+        app.front()
+        app.click(find(app.main(), name, "Text"))
+        return wait_until(lambda: app.main().descendants(title=name, control_type="Tab"), 5, name)[
+            0
+        ]
+
+    def find_vats(self, name: str) -> list[dict[str, str]]:
+        """The VATs named name, each with its VAT code, which only the VAT editor shows."""
+        app = self.app
+        view = self.open_view("VATs")
+        app.set_text(find(view, None, "Edit"), name, commit="")
+        pane = grid_pane(view)
+        rows = app.read_rows(pane, VATS, "Name")
+        found = [row for row in rows if row["Name"] == name]
+        if len(found) == 1:
+            # Reading the rows moved the selection to the last one.
+            app.click_at(app.grid(pane).point(0, "Name"))
+            app.keys("^{HOME}")
+            app.click_at(app.grid(pane).point(rows.index(found[0]), "Name"), double=True)
+            editor = app.editor(name, timeout=10)
+            found[0]["Code"] = read_value(find(editor, "VAT code (E-Invoice)", "ComboBox")).strip()
+            self.close_editor(name)
+        app.set_text(find(self.open_view("VATs"), None, "Edit"), "", commit="")
+        return found
+
+    def create_vat(self, name: str, rate: Decimal) -> None:
+        """Save a VAT with Name and Description name, the rate and the Standard rate code."""
+        app = self.app
+        self.open_view("VATs")
+        find(app.main(), "Create a new tax rate", "Button").invoke()
+        editor = app.editor(NEW_VAT)
+        app.set_text(find(editor, "Name", "Edit"), name)
+        app.set_text(find(editor, "Description", "Edit"), name)
+        app.set_text(
+            find(editor, "Value", "Edit"), f"{rate.normalize():f}", f"{rate.normalize():f}%"
+        )
+        code = find(editor, "VAT code (E-Invoice)", "ComboBox")
+        if read_value(code).strip() != STANDARD_RATE:
+            app.select(code, STANDARD_RATE)
+        self.close_editor(app.save(NEW_VAT))
 
     def new_order(self) -> str:
         """Open a New Order and return the No. Fakturama proposes."""

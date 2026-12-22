@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 import pytest
 
 from image_to_cash.errors import DuplicateContact, ManualReview, StepFailed, UIFailed
@@ -43,6 +45,7 @@ class FakeScreens:
         self.saved_debtor = None  # what it shows after Save; None: the same
         self.duplicate = False
         self.duplicate_on_save = False
+        self.vats = []  # what the VATs list shows for a name, one list per search
 
     def screenshot(self, path):
         self.calls.append("screenshot")
@@ -107,6 +110,13 @@ class FakeScreens:
 
     def close_editor(self, title):
         self.calls.append(f"close_editor {title}")
+
+    def find_vats(self, name):
+        self.calls.append(f"find_vats {name}")
+        return [dict(row) for row in self.vats.pop(0)]
+
+    def create_vat(self, name, rate):
+        self.calls.append(f"create_vat {name} {rate}")
 
     def find_documents(self, reference):
         self.calls.append(f"find_documents {reference}")
@@ -354,3 +364,49 @@ def test_one_address_for_both_roles_stays_on_the_main_address(order):
 
     assert fields["Main address: address type"] == "Invoice addr.,Delivery addr."
     assert not any(field.startswith("additional address") for field in fields)
+
+
+VAT_19 = {
+    "Standard": "false",
+    "Name": "VAT 19%",
+    "Description": "VAT 19%",
+    "Value": "0.19",
+    "Code": "S (Standard rate)",
+}
+
+
+def test_an_existing_vat_is_reused(flow, screens):
+    screens.vats = [[VAT_19]]
+
+    assert flow.vat(Decimal("19")) == "VAT 19%"
+    assert screens.calls == ["find_vats VAT 19%"]
+
+
+def test_a_missing_vat_is_created_and_found_again(flow, screens):
+    screens.vats = [[], [VAT_19]]
+
+    assert flow.vat(Decimal("19")) == "VAT 19%"
+    assert screens.calls == ["find_vats VAT 19%", "create_vat VAT 19% 19", "find_vats VAT 19%"]
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        [VAT_19, VAT_19],
+        [VAT_19 | {"Value": "0.07"}],
+        [VAT_19 | {"Code": "E (Exempt from tax)"}],
+    ],
+)
+def test_an_existing_vat_that_differs_stops_for_review(flow, screens, shown):
+    screens.vats = [shown]
+
+    with pytest.raises(ManualReview):
+        flow.vat(Decimal("19"))
+    assert screens.calls[1:] == ["screenshot"]
+
+
+def test_a_saved_vat_that_is_not_listed_fails(flow, screens):
+    screens.vats = [[], []]
+
+    with pytest.raises(StepFailed, match="not in the VATs list"):
+        flow.vat(Decimal("19"))

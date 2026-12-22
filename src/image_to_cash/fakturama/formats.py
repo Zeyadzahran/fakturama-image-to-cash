@@ -12,6 +12,8 @@ from image_to_cash.order.model import Address
 MAIN_ADDRESS = "Main address"
 SECOND_ADDRESS = "additional address #1"
 ROLES = ("Invoice addr.", "Delivery addr.")
+# The VAT code the brief asks for, as the VAT editor's combo shows it.
+STANDARD_RATE = "S (Standard rate)"
 
 
 def fakturama_date(day: date) -> str:
