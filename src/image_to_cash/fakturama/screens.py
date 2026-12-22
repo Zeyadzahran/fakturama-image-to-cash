@@ -7,7 +7,7 @@ from pywinauto.base_wrapper import BaseWrapper
 
 from image_to_cash.errors import DuplicateContact, FollowUpExists, UIFailed
 from image_to_cash.fakturama import clipboard
-from image_to_cash.fakturama.app import App
+from image_to_cash.fakturama.app import PRODUCT_SELECTOR, SELECTOR, App
 from image_to_cash.fakturama.controls import (
     ABSENCE_WAIT,
     combo_items,
@@ -41,13 +41,11 @@ from image_to_cash.fakturama.grids import (
 )
 from image_to_cash.order.model import Address, Item, Order
 
-SELECTOR = "Select the address"
 ADDRESS_TABS = ("Invoice addr.", "Delivery addr.")
 NEW_DEBTOR = "New Debtor"
 NEW_PAYMENT = "New Term of Payment"
 NEW_VAT = "New TAX Rate"
 NEW_PRODUCT = "New product"
-PRODUCT_SELECTOR = "Select a product"
 # The totals under an Order's or Invoice's Items, by their field names.
 TOTALS = ("Total Net", "Discount", "VAT", "Total")
 
@@ -77,8 +75,9 @@ class Screens:
 
     def screenshot(self, path: Path) -> None:
         """Save Fakturama's window with a box around each field read since the last one."""
-        # A screen grab shows whatever is on top, so Fakturama comes to the front first.
-        self.app.front()
+        # A screen grab shows whatever is on top, so Fakturama comes to the front first. A dialog
+        # that stopped the run is what the screenshot must show.
+        self.app.front(check_dialogs=False)
         marks = []
         for name, control in self.marks.items():
             # A field in a closed editor or a hidden tab is not boxed.

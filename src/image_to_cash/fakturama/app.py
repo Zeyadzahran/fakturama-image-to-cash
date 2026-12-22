@@ -1,3 +1,4 @@
+import re
 import time
 from collections import Counter
 from pathlib import Path
@@ -30,6 +31,11 @@ MAIN_TITLE = r"Fakturama - .*"
 MAIN_CLASS = "SWT_Window0"
 # Helper windows Windows adds around the main one; they are not dialogs.
 NOT_DIALOGS = {"SysShadow", "tooltips_class32"}
+# The dialogs the bot opens and works in. Any other window with a title, such as Warning,
+# Internal Error or Duplicate Contact, stops the run before a key or click goes into it.
+SELECTOR = "Select the address"
+PRODUCT_SELECTOR = "Select a product"
+BOT_DIALOGS = {SELECTOR, PRODUCT_SELECTOR}
 US_ENGLISH = "00000409"
 WM_INPUTLANGCHANGEREQUEST = 0x0050
 RELEASE_MODIFIERS = "{VK_SHIFT up}{VK_CONTROL up}{VK_MENU up}"
@@ -113,8 +119,28 @@ class App:
         if unsaved := [tab for tab in self.tabs() if tab.startswith("*")]:
             raise UIFailed(f"save or close these editors first: {unsaved}")
 
-    def front(self) -> None:
-        """Bring Fakturama to the front with an English keyboard, or stop."""
+    def check_dialogs(self) -> None:
+        """Stop if Fakturama shows a dialog the bot did not open, and leave it for a person.
+
+        A window with no title is not a dialog: a combo's open list, the address type popup.
+        """
+        # A quick look with Win32 first; UIA, as preflight sees dialogs, has the last word.
+        if not [title for title in titled_windows(self.pid) if title not in BOT_DIALOGS]:
+            return
+        for dialog in self.dialogs():
+            title = dialog.window_text()
+            if title and title not in BOT_DIALOGS:
+                texts = [text.window_text() for text in dialog.descendants(control_type="Text")]
+                message = " ".join(" ".join(texts).split()) or "no text"
+                raise UIFailed(f"Fakturama shows the dialog {title!r}: {message}")
+
+    def front(self, check_dialogs: bool = True) -> None:
+        """Bring Fakturama to the front with an English keyboard, or stop.
+
+        check_dialogs=False is for a screenshot, which must show an open dialog, not stop at it.
+        """
+        if check_dialogs:
+            self.check_dialogs()
         self.main().set_focus()
         wait_until(self.in_front, 3, "Fakturama in front")
         # An Arabic layout turns typed text into Arabic letters and breaks Ctrl+A.
@@ -129,6 +155,7 @@ class App:
 
     def keys(self, keys: str, pause: float = 0.03) -> None:
         """Type pywinauto key syntax, checking before every key that Fakturama is in front."""
+        self.check_dialogs()
         actions = keyboard.parse_keys(keys, with_spaces=True, with_tabs=True, with_newlines=True)
         try:
             for action in actions:
@@ -145,12 +172,14 @@ class App:
         """A real mouse click, only while Fakturama is in front, so it lands on Fakturama."""
         if not self.in_front():
             raise UIFailed(f"another window is in front; did not click {control.window_text()!r}")
+        self.check_dialogs()
         control.click_input(double=double)
 
     def click_at(self, point: tuple[int, int], double: bool = False) -> None:
         """A real mouse click at a screen point (a grid cell), only while Fakturama is in front."""
         if not self.in_front():
             raise UIFailed(f"another window is in front; did not click at {point}")
+        self.check_dialogs()
         (mouse.double_click if double else mouse.click)(coords=point)
 
     def set_text(
@@ -403,6 +432,26 @@ class App:
             if box.left <= left < right <= box.right and box.top <= top < bottom <= box.bottom
         ]
         draw_marks(image, inside).save(path)
+
+
+def titled_windows(pid: int) -> list[str]:
+    """The titles of the process's visible top-level windows, but the main one. Win32 lists
+    them in a few milliseconds, also the dialogs UIA shows inside the main window."""
+    titles = []
+
+    def collect(window: int, _: object) -> bool:
+        if (
+            win32gui.IsWindowVisible(window)
+            and win32process.GetWindowThreadProcessId(window)[1] == pid
+            and (title := win32gui.GetWindowText(window))
+            and win32gui.GetClassName(window) not in NOT_DIALOGS
+            and not re.fullmatch(MAIN_TITLE, title)
+        ):
+            titles.append(title)
+        return True
+
+    win32gui.EnumWindows(collect, None)
+    return titles
 
 
 def keyboard_language(window: int) -> int:
