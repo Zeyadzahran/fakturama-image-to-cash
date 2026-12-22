@@ -91,6 +91,8 @@ Keep Fakturama on the main screen with no editor or dialog open. The bot types w
 
 ## What Fakturama does, found live
 
+The longer story of each problem, with its cause and the other options I considered, is in [docs/challenges.md](docs/challenges.md).
+
 ![How the bot reads a Fakturama table](docs/images/grid-reading.png)
 
 | Behaviour | How the bot handles it |
