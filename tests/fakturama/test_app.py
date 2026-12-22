@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from image_to_cash.errors import UIFailed
+from image_to_cash.errors import NotOffered, UIFailed
 from image_to_cash.fakturama.app import App
 
 
@@ -50,3 +50,11 @@ def test_nothing_is_typed_if_the_field_never_takes_the_focus():
     with pytest.raises(UIFailed, match="the field to take the focus"):
         app.set_text(field, "Berlin")
     assert app.typed == []
+
+
+@pytest.mark.parametrize(("text", "count"), [("C", 0), ("B", 2)])
+def test_select_stops_unless_the_combo_offers_the_item_once(monkeypatch, text, count):
+    monkeypatch.setattr("image_to_cash.fakturama.app.combo_items", lambda combo: ["A", "B", "B"])
+
+    with pytest.raises(NotOffered, match=f"{count} items '{text}'"):
+        App(pid=0).select(None, text)

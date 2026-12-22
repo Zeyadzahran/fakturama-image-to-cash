@@ -13,6 +13,7 @@ from image_to_cash.errors import (
     DuplicateContact,
     FollowUpExists,
     ManualReview,
+    NotOffered,
     RunStopped,
     StepFailed,
     UIFailed,
@@ -293,14 +294,20 @@ class Flow:
             if order.shipping_net:
                 self.screens.set_shipping(NEW_INVOICE, order.shipping_net)
             self.check_document(NEW_INVOICE, "Invoice", StepFailed)
-            shown = self.screens.read_document(NEW_INVOICE)
             # The Invoice takes the Debtor's payment method; a reused Debtor may have another.
-            if shown["Payment"] != order.payment_method:
-                raise ManualReview(
-                    "Invoice",
-                    f"the Debtor pays by {shown['Payment']!r}, the image by "
-                    f"{order.payment_method!r}",
+            # The Invoice gets the image's method (brief 5.2), set before paid is ticked.
+            shown = self.screens.read_document(NEW_INVOICE)["Payment"]
+            if shown != order.payment_method:
+                self.warn(
+                    f"the Debtor pays by {shown!r}; the Invoice is set to the image's "
+                    f"{order.payment_method!r}"
                 )
+                try:
+                    self.screens.set_payment(NEW_INVOICE, order.payment_method)
+                except NotOffered as error:
+                    raise ManualReview(
+                        "Invoice", f"the Invoice cannot take {order.payment_method!r}: {error}"
+                    ) from error
             if order.paid:
                 self.screens.set_paid(NEW_INVOICE, order.payment_date, order.gross_total)
             self.check_paid(NEW_INVOICE, "Invoice", StepFailed)
@@ -328,11 +335,12 @@ class Flow:
         self.check_items(title, step, stop)
 
     def check_paid(self, title: str, step: str, stop: type[RunStopped]) -> None:
-        """The Invoice is paid on the image's date with its whole total, or left unpaid."""
+        """The Invoice has the image's payment method and is paid on the image's date with its
+        whole total, or left unpaid."""
         order = self.order
-        expected = {"paid": "no"}
+        expected = {"Payment": order.payment_method, "paid": "no"}
         if order.paid:
-            expected = {
+            expected |= {
                 "paid": "yes",
                 "at": fakturama_date(order.payment_date),
                 "Value": fakturama_money(order.gross_total),

@@ -469,6 +469,15 @@ class Screens:
         # Ticking paid fills Value with the total; it is typed anyway and read back.
         app.set_text(find(editor, "Value", "Edit"), f"{value}", fakturama_money(value))
 
+    def set_payment(self, title: str, method: str) -> None:
+        """Pick the payment method in the Invoice's combo next to paid, with real keys.
+
+        select reads the combo back; the flow reads it again after Save.
+        """
+        editor = self.app.show(title)
+        paid = find(editor, "paid", "CheckBox")
+        self.app.select(right_of(paid, editor.descendants(control_type="ComboBox")), method)
+
     def read_lines(self, title: str = NEW_ORDER) -> list[dict[str, str]]:
         """Every Items line of the Order or Invoice named title."""
         pane = items_pane(self.app.show(title))

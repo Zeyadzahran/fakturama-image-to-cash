@@ -11,7 +11,7 @@ from pywinauto import Desktop, keyboard, mouse
 from pywinauto.base_wrapper import BaseWrapper
 from pywinauto.findwindows import ElementAmbiguousError, ElementNotFoundError
 
-from image_to_cash.errors import UIFailed
+from image_to_cash.errors import NotOffered, UIFailed
 from image_to_cash.fakturama import clipboard
 from image_to_cash.fakturama.controls import (
     ABSENCE_WAIT,
@@ -200,7 +200,7 @@ class App:
         """
         items = combo_items(combo)
         if items.count(text) != 1:
-            raise UIFailed(f"{items.count(text)} items {text!r} in the list {items}")
+            raise NotOffered(f"{items.count(text)} items {text!r} in the list {items}")
         self.click(combo)
         # A click that a dialog swallowed opens nothing; then the keys must not be typed.
         wait_until(combo.is_expanded, 1, "the list to open")

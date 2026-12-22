@@ -6,6 +6,7 @@ from image_to_cash.errors import (
     DuplicateContact,
     FollowUpExists,
     ManualReview,
+    NotOffered,
     StepFailed,
     UIFailed,
 )
@@ -113,6 +114,7 @@ class FakeScreens:
         self.editors = {}  # an open Order or Invoice editor's title: its header and payment
         self.invoice = {}  # what a New Invoice shows other than a faithful copy
         self.follow_up_exists = False
+        self.payments = ["Bank Transfer", "Pay Cash"]  # what the Invoice's Payment combo offers
         self.after_save = {}  # what a saved Invoice shows other than before Save
         self.crash_after_save = None  # a title whose Save works but is never confirmed
         self.save_fails = False
@@ -230,6 +232,12 @@ class FakeScreens:
         self.calls.append(f"set_paid {title} {day} {value}")
         self.editors[title] |= {"paid": "yes", "at": f"{day:%b} {day.day}, {day.year}"}
         self.editors[title] |= {"Value": f"€{value:,.2f}"}
+
+    def set_payment(self, title, method):
+        self.calls.append(f"set_payment {title} {method}")
+        if (count := self.payments.count(method)) != 1:
+            raise NotOffered(f"{count} items {method!r} in the list {self.payments}")
+        self.editors[title]["Payment"] = method
 
     def open_document(self, node, number):
         self.calls.append(f"open_document {node} {number}")
@@ -762,12 +770,43 @@ def test_an_existing_follow_up_stops_for_review(flow, ordered):
         invoice_flow(flow).invoice()
 
 
-def test_another_payment_method_on_the_invoice_stops_for_review(flow, ordered):
+def test_the_debtors_other_payment_method_is_replaced_on_the_invoice(flow, ordered):
     ordered.invoice = {"Payment": "Pay Cash"}
 
-    with pytest.raises(ManualReview, match="the Debtor pays by 'Pay Cash'"):
+    invoice_flow(flow).invoice()
+
+    calls = ordered.calls
+    assert calls.index("set_payment New Invoice Bank Transfer") < calls.index("save New Invoice")
+    assert ordered.editors["INV000007"]["Payment"] == "Bank Transfer"
+    assert flow.warnings == [
+        "the Debtor pays by 'Pay Cash'; the Invoice is set to the image's 'Bank Transfer'"
+    ]
+
+
+@pytest.mark.parametrize("offered", [["Pay Cash"], ["Bank Transfer", "Bank Transfer"]])
+def test_a_payment_method_not_offered_once_stops_for_review(flow, ordered, offered):
+    ordered.invoice = {"Payment": "Pay Cash"}
+    ordered.payments = offered
+
+    with pytest.raises(ManualReview, match=r"\[Invoice\] the Invoice cannot take 'Bank Transfer'"):
         invoice_flow(flow).invoice()
     assert "save New Invoice" not in ordered.calls
+
+
+def test_a_payment_method_that_did_not_take_fails_before_save(flow, ordered, monkeypatch):
+    ordered.invoice = {"Payment": "Pay Cash"}
+    monkeypatch.setattr(ordered, "set_payment", lambda title, method: None)
+
+    with pytest.raises(StepFailed, match="New Invoice shows {'Payment': 'Pay Cash'}"):
+        invoice_flow(flow).invoice()
+    assert "save New Invoice" not in ordered.calls
+
+
+def test_a_payment_method_lost_on_save_fails(flow, ordered):
+    ordered.after_save = {"Payment": "Pay Cash"}
+
+    with pytest.raises(StepFailed, match="INV000007 shows {'Payment': 'Pay Cash'}"):
+        invoice_flow(flow).invoice()
 
 
 @pytest.mark.parametrize(
@@ -879,6 +918,20 @@ def test_a_done_order_with_an_unpaid_invoice_stops_for_review(flow, screens, ord
     screens.editors["INV000007"] = dict(INVOICE)
 
     with pytest.raises(ManualReview, match=r"\[Done check\] INV000007 shows"):
+        flow.run()
+
+
+def test_a_done_invoice_with_another_payment_method_stops_for_review(flow, screens, order):
+    saved_order(screens, order)
+    screens.documents["Invoices"].append("INV000007")
+    screens.editors["INV000007"] = INVOICE | {
+        "Payment": "Pay Cash",
+        "paid": "yes",
+        "at": "Jul 18, 2026",
+        "Value": "€678.30",
+    }
+
+    with pytest.raises(ManualReview, match=r"\[Done check\] INV000007 shows {'Payment'"):
         flow.run()
 
 
