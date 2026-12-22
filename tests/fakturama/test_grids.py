@@ -1,7 +1,21 @@
+from pathlib import Path
+
 import pytest
+from PIL import Image
 
 from image_to_cash.errors import UIFailed
-from image_to_cash.fakturama.grids import ADDRESSES, DOCUMENTS, ITEMS, parse_row
+from image_to_cash.fakturama.grids import (
+    ADDRESSES,
+    DOCUMENTS,
+    ITEMS,
+    Grid,
+    Word,
+    header_height,
+    header_words,
+    parse_row,
+)
+
+GRIDS = Path(__file__).parents[1] / "fixtures" / "grids"
 
 # Rows copied from Fakturama 2.2.1 with EUR on 2026-12-22 (the address row on 2026-12-21).
 DOCUMENT_ROW = (
@@ -48,3 +62,101 @@ def test_item_row_keeps_the_vat_object_and_empty_cells():
 def test_a_changed_copy_format_stops_the_run():
     with pytest.raises(UIFailed, match="expected 9 cells, copied 8"):
         parse_row(DOCUMENT_ROW, ITEMS)
+
+
+# RapidOCR on the top of tests/fixtures/grids/items.png: the header, then the first row.
+ITEMS_OCR = [
+    Word("Pos.", 4, 4, 32, 22),
+    Word("Qty.", 55, 4, 82, 23),
+    Word("Item No.", 180, 5, 239, 20),
+    Word("Picture", 304, 4, 353, 22),
+    Word("Name", 430, 5, 473, 21),
+    Word("Description", 555, 5, 633, 22),
+    Word("VAT", 679, 4, 708, 21),
+    Word("U.Price", 805, 3, 853, 21),
+    Word("Discount", 930, 5, 991, 21),
+    Word("Price", 1054, 4, 1090, 22),
+    Word("2.00CHR-FRG-01", 141, 30, 264, 44),
+    Word("Fraonomic Des.", 431, 30, 535, 44),
+]
+# The same for documents.png: Documents > Orders with eight rows, then empty rows.
+DOCUMENTS_OCR = [
+    Word("Document", 173, 5, 245, 20),
+    Word("Date", 341, 4, 376, 22),
+    Word("Name", 509, 4, 552, 22),
+    Word("Cust.Ref.", 677, 5, 736, 20),
+    Word("State", 843, 4, 881, 22),
+    Word("Total", 1010, 4, 1047, 21),
+    Word("Printed", 1177, 4, 1228, 22),
+    Word("PO000001", 177, 30, 244, 45),
+]
+
+
+# documents-focused.png is the same grid with focus: a darker header and row 1 selected (blue).
+FOCUSED_OCR = [
+    Word("Document", 174, 5, 245, 21),
+    Word("Date", 341, 4, 375, 23),
+    Word("Name", 509, 4, 552, 23),
+    Word("Cust.Ref.", 677, 5, 735, 21),
+    Word("State", 843, 3, 881, 23),
+    Word("Total", 1011, 4, 1045, 23),
+    Word("Printed", 1178, 5, 1228, 21),
+]
+
+
+def grid(name, words, left=1000, top=500):
+    image = Image.open(GRIDS / name).convert("RGB")
+    header = header_words(words)
+    return Grid(left, top, image, header, header_height(image, header))
+
+
+def test_header_words_leave_out_the_first_row():
+    assert [word.text for word in header_words(ITEMS_OCR)][-1] == "Price"
+    assert "PO000001" not in [word.text for word in header_words(DOCUMENTS_OCR)]
+
+
+def test_rows_start_under_the_header_line_with_or_without_focus():
+    # Measured on the pictures: the header and each row are 25 px, line included.
+    assert grid("items.png", ITEMS_OCR).row_height == 25
+    assert grid("documents.png", DOCUMENTS_OCR).row_height == 25
+    assert grid("documents-focused.png", FOCUSED_OCR).row_height == 25
+
+
+def test_point_is_inside_the_cell_on_screen():
+    items = grid("items.png", ITEMS_OCR)
+    x, y = items.point(0, "Qty.")
+
+    assert 1055 < x < 1180  # Qty. runs from its header to Item No.
+    assert 500 + items.row_height < y < 500 + 2 * items.row_height
+
+
+def test_a_header_word_ocr_missed_stops_the_run():
+    # Without "Item No.", Qty. would reach to Picture and a Qty. click would land in Item No.
+    words = [word for word in ITEMS_OCR if word.text != "Item No."]
+
+    with pytest.raises(UIFailed, match="partly read grid header"):
+        header_words(words)
+
+
+def test_a_row_the_grid_does_not_show_stops_the_run():
+    items = grid("items.png", ITEMS_OCR)  # 52 px: the header and one row
+
+    with pytest.raises(UIFailed, match="row 2 is not visible"):
+        items.point(1, "Qty.")
+
+
+def test_a_column_missing_from_the_header_stops_the_run():
+    with pytest.raises(UIFailed, match="column 'Total' not found"):
+        grid("items.png", ITEMS_OCR).column("Total")
+
+
+def test_empty_rows_are_told_from_the_picture():
+    documents = grid("documents.png", DOCUMENTS_OCR)
+
+    assert not documents.is_empty(0)
+    assert not documents.is_empty(7)  # PO000008
+    assert documents.is_empty(8)
+    assert not grid("items.png", ITEMS_OCR).is_empty(0)
+    focused = grid("documents-focused.png", FOCUSED_OCR)
+    assert not focused.is_empty(0)  # selected: white text on blue
+    assert focused.is_empty(8)
