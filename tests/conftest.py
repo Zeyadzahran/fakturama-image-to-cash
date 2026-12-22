@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from image_to_cash.model import Order
+from image_to_cash.order.model import Order
 
 FIXTURES = Path(__file__).parent / "fixtures"
 

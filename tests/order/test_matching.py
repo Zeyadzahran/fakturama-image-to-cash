@@ -1,7 +1,7 @@
 import pytest
 
 from image_to_cash.errors import ManualReview
-from image_to_cash.model import match_exact
+from image_to_cash.order.matching import match_exact
 
 NORTHSTAR = {"Company": "Northstar Office GmbH", "ZIP": "10117", "City": "Berlin"}
 OTHER = {"Company": "Acme AG", "ZIP": "80331", "City": "Munich"}
