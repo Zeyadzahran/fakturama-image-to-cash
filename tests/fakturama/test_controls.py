@@ -110,3 +110,41 @@ def test_right_of_picks_the_nearest_field_on_the_label_row():
 def test_right_of_stops_when_the_row_is_empty():
     with pytest.raises(UIFailed, match="no field to the right of 'Date'"):
         right_of(Box("Date", 10, 100, 50, 120), [Box("below", 60, 130, 160, 152)])
+
+
+class FakeClipboard:
+    """The clipboard as Ctrl+C leaves it: the copied row, or the marker when the copy failed."""
+
+    def __init__(self, copied):
+        self.text, self.copied = "", copied
+
+    def put(self, text):
+        self.text = text
+
+    def get(self):
+        return self.text
+
+
+def fake_copy(monkeypatch, copied, dialogs=()):
+    board = FakeClipboard(copied)
+
+    def keys(self, keys):
+        if copied is not None:
+            board.text = copied
+
+    monkeypatch.setattr("image_to_cash.fakturama.app.clipboard", board)
+    monkeypatch.setattr(App, "keys", keys)
+    monkeypatch.setattr(App, "dialogs", lambda self: list(dialogs))
+
+
+def test_copy_row_returns_the_copied_text(monkeypatch):
+    fake_copy(monkeypatch, "PO000001\tWEB-2026-0714-A17")
+
+    assert App(pid=1).copy_row() == "PO000001\tWEB-2026-0714-A17"
+
+
+def test_copy_row_stops_when_the_marker_is_still_there(monkeypatch):
+    fake_copy(monkeypatch, None)
+
+    with pytest.raises(UIFailed, match="copied nothing"):
+        App(pid=1).copy_row()
