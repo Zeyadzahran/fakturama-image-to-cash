@@ -98,7 +98,18 @@ class Screens:
         view = self.open_view("Documents")
         found = {}
         for node in sorted(("Orders", "Invoices"), key=lambda node: node == show):
-            app.click(find(view, node, "TreeItem"))
+            # Fakturama shows a list's node only once it holds a document: a new workspace
+            # has neither Orders nor Invoices.
+            try:
+                item = wait_until(
+                    lambda node=node: view.descendants(title=node, control_type="TreeItem"),
+                    2,
+                    f"the {node} list",
+                )[0]
+            except UIFailed:
+                found[node] = []
+                continue
+            app.click(item)
             # The search stays when another list is picked, so it is typed for each list.
             app.set_text(find(view, None, "Edit"), reference, commit="")
             rows = app.read_rows(grid_pane(view), DOCUMENTS, "Document")
