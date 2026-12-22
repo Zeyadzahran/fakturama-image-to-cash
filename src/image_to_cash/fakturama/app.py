@@ -11,7 +11,8 @@ from pywinauto.base_wrapper import BaseWrapper
 from pywinauto.findwindows import ElementAmbiguousError, ElementNotFoundError
 
 from image_to_cash.errors import UIFailed
-from image_to_cash.fakturama.controls import wait_until
+from image_to_cash.fakturama import clipboard
+from image_to_cash.fakturama.controls import escape_keys, find, read_value, wait_until
 
 MAIN_TITLE = r"Fakturama - .*"
 # The SWT class keeps a browser tab titled "Fakturama - ..." from counting as Fakturama.
@@ -56,16 +57,22 @@ class App:
         ]
         return top + main.children(control_type="Window")
 
-    def editor(self, title: str) -> BaseWrapper:
-        """The pane of the editor tab with this title; a leading * (unsaved) is ignored."""
-        panes = [
-            pane
-            for pane in self.main().descendants(control_type="Pane")
-            if pane.window_text().lstrip("*") == title
-        ]
-        if len(panes) != 1:
-            raise UIFailed(f"{len(panes)} editors named {title!r} are open")
-        return panes[0]
+    def editor(self, title: str, timeout: float = 5) -> BaseWrapper:
+        """The pane of the editor tab with this title, once it shows; a leading * is ignored."""
+
+        def panes() -> list[BaseWrapper]:
+            found = [
+                pane
+                for pane in self.main().descendants(control_type="Pane")
+                if pane.window_text().lstrip("*") == title
+            ]
+            return found if len(found) == 1 else []
+
+        # A new editor takes about 2.5 s to appear in UIA.
+        return wait_until(panes, timeout, f"one {title!r} editor")[0]
+
+    def tabs(self) -> list[str]:
+        return [tab.window_text() for tab in self.main().descendants(control_type="TabItem")]
 
     def preflight(self) -> None:
         """Stop unless Fakturama is in English, with no dialog and no unsaved editor open."""
@@ -74,8 +81,7 @@ class App:
             raise UIFailed("no 'Create: New Order' button; Fakturama must be in English")
         if dialogs := [dialog.window_text() for dialog in self.dialogs()]:
             raise UIFailed(f"close these windows first: {dialogs}")
-        tabs = [tab.window_text() for tab in main.descendants(control_type="TabItem")]
-        if unsaved := [tab for tab in tabs if tab.startswith("*")]:
+        if unsaved := [tab for tab in self.tabs() if tab.startswith("*")]:
             raise UIFailed(f"save or close these editors first: {unsaved}")
 
     def front(self) -> None:
@@ -105,6 +111,65 @@ class App:
             # A stop in the middle of "^a" must not leave Ctrl held down.
             keyboard.send_keys(RELEASE_MODIFIERS)
             raise
+
+    def click(self, control: BaseWrapper, double: bool = False) -> None:
+        """A real mouse click, only while Fakturama is in front, so it lands on Fakturama."""
+        if not self.in_front():
+            raise UIFailed(f"another window is in front; did not click {control.window_text()!r}")
+        control.click_input(double=double)
+
+    def set_text(
+        self,
+        control: BaseWrapper,
+        text: str,
+        expected: str | None = None,
+        paste: bool = False,
+        commit: str = "{TAB}",
+    ) -> None:
+        """Replace the field's text, leave it to commit, and read it back; one retry, then stop.
+
+        expected is what the field should show when Fakturama formats the value.
+        commit is Tab, or Ctrl+Tab in a multi-line field where Tab is typed as text.
+        """
+        expected = text if expected is None else expected
+        for _attempt in range(2):
+            self.click(control)
+            # A click that misses (field scrolled away) must not type over another field.
+            wait_until(control.has_keyboard_focus, 1, "the field to take the focus")
+            self.keys("^a")
+            if paste:
+                clipboard.put(text)
+                self.keys("^v")
+            else:
+                self.keys(escape_keys(text))
+            self.keys(commit)
+            try:
+                wait_until(
+                    lambda: read_value(control) == expected, 1, f"the field to show {expected!r}"
+                )
+                return
+            except UIFailed:
+                pass
+        raise UIFailed(f"typed {text!r} but the field shows {read_value(control)!r}")
+
+    def close_editor(self, title: str) -> None:
+        """Close the editor in front, named title, if nothing in it is unsaved.
+
+        Unsaved changes are never dropped: Fakturama's "Save Parts" is cancelled and the bot stops.
+        """
+        if dialogs := self.dialogs():
+            raise UIFailed(f"close these windows first: {[d.window_text() for d in dialogs]}")
+
+        # Count tabs by name: editors show their own inner tabs, so the total can stay the same.
+        def open_count() -> int:
+            return sum(tab.lstrip("*") == title for tab in self.tabs())
+
+        before = open_count()
+        self.keys("^w")
+        wait_until(lambda: self.dialogs() or open_count() < before, 3, f"{title!r} to close")
+        if dialogs := self.dialogs():
+            find(dialogs[0], "Cancel", "Button").invoke()
+            raise UIFailed(f"{title!r} has unsaved changes; left open ({dialogs[0].window_text()})")
 
     def screenshot(self, path: Path) -> None:
         # all_screens: a second monitor can sit at negative coordinates.

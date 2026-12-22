@@ -1,8 +1,10 @@
+from types import SimpleNamespace
+
 import pytest
 
 from image_to_cash.errors import UIFailed
 from image_to_cash.fakturama.app import App
-from image_to_cash.fakturama.controls import escape_keys, find, wait_until
+from image_to_cash.fakturama.controls import escape_keys, find, right_of, wait_until
 
 
 class FakeParent:
@@ -79,3 +81,32 @@ def test_wait_until_returns_the_first_true_answer():
 def test_wait_until_stops_after_the_timeout():
     with pytest.raises(UIFailed, match="waiting for a dialog"):
         wait_until(lambda: None, timeout=0.3, what="a dialog")
+
+
+class Box:
+    """Stands in for a UIA element with a position on screen."""
+
+    def __init__(self, name, left, top, right, bottom):
+        self.name = name
+        self.place = SimpleNamespace(left=left, top=top, right=right, bottom=bottom)
+
+    def rectangle(self):
+        return self.place
+
+    def window_text(self):
+        return self.name
+
+
+def test_right_of_picks_the_nearest_field_on_the_label_row():
+    label = Box("Date", 10, 100, 50, 120)
+    date = Box("date field", 60, 98, 160, 122)
+    mode = Box("Net or Gross", 170, 98, 240, 122)
+    left = Box("No. field", 0, 98, 8, 122)
+    below = Box("Cust.Ref. field", 60, 130, 160, 152)
+
+    assert right_of(label, [mode, below, date, left]) is date
+
+
+def test_right_of_stops_when_the_row_is_empty():
+    with pytest.raises(UIFailed, match="no field to the right of 'Date'"):
+        right_of(Box("Date", 10, 100, 50, 120), [Box("below", 60, 130, 160, 152)])
