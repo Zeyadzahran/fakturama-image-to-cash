@@ -17,3 +17,7 @@ class StepFailed(RunStopped):
     """A step could not be done or verified, e.g. Save showed no sign of success."""
 
     exit_code = 1
+
+
+class UIFailed(Exception):
+    """Fakturama did not do what the bot asked; the flow reports it as StepFailed of its step."""
