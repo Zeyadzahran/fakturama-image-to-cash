@@ -8,6 +8,7 @@ dependencies = [
     "httpx2>=2.18.1",
     "pydantic>=2.10",
     "python-dotenv>=1.2.4",
+    "rapidocr-onnxruntime>=1.4.4",
 ]
 
 [dependency-groups]
