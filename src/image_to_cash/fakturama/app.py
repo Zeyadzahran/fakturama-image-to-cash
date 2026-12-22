@@ -75,6 +75,19 @@ class App:
         # A new editor takes about 2.5 s to appear in UIA.
         return wait_until(panes, timeout, f"one {title!r} editor")[0]
 
+    def show(self, title: str) -> BaseWrapper:
+        """Click the tab of the editor named title, so its fields can be clicked, and return it."""
+        tabs = [
+            tab
+            for tab in self.main().descendants(control_type="TabItem")
+            if tab.window_text().lstrip("*") == title
+        ]
+        if len(tabs) != 1:
+            raise UIFailed(f"{len(tabs)} tabs named {title!r} are open")
+        self.front()
+        self.click(tabs[0])
+        return self.editor(title)
+
     def tabs(self) -> list[str]:
         return [tab.window_text() for tab in self.main().descendants(control_type="TabItem")]
 

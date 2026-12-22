@@ -14,6 +14,7 @@ from image_to_cash.fakturama.controls import field_after_label, find, wait_until
 from image_to_cash.fakturama.grids import DOCUMENTS, ITEMS
 from image_to_cash.fakturama.screens import Screens, grid_pane
 from image_to_cash.flow import Flow
+from image_to_cash.order.checks import PAYMENT_CODES
 
 pytestmark = pytest.mark.live
 
@@ -51,8 +52,9 @@ def new_order(app):
 
 def discard(app, title="New Order"):
     """Close an editor a test changed: untick it in Save Parts, then OK (saves nothing)."""
+    app.show(title)
     app.keys("^w")
-    parts = wait_until(app.dialogs, 3, "Save Parts")[0]
+    parts = wait_until(app.dialogs, 5, "Save Parts")[0]
     find(parts, title, "ListItem").iface_selection_item.Select()
     app.keys(" ")  # UIA cannot read the tick; Space clears it, as seen on screen
     find(parts, "OK", "Button").invoke()
@@ -190,6 +192,7 @@ def close_order(app, screens):
     if "*New Order" in app.tabs():
         discard(app)
     elif "New Order" in app.tabs():
+        app.show("New Order")
         app.close_editor("New Order")
 
 
@@ -205,3 +208,39 @@ def test_a_debtor_with_another_delivery_address_stops_for_review(app, order, tmp
 
     assert "addresses differ from the image" in stop.value.reason
     assert (tmp_path / "01-debtor.png").exists()
+
+
+def test_create_a_debtor_and_its_payment_method_then_reuse_it(app, order, tmp_path, monkeypatch):
+    # Saves one Debtor and one payment method in the test workspace on every run.
+    stamp = time.strftime("%H%M%S")
+    company = f"Test Debtor {stamp} GmbH"
+    order = order.model_copy(
+        update={
+            "company": company,
+            "billing": order.billing.model_copy(update={"name": company}),
+            # A new person: the same name and street as a saved contact opens a warning.
+            "last_name": f"Klein{stamp}",
+            "payment_method": f"Test Payment {stamp}",
+        }
+    )
+    monkeypatch.setitem(PAYMENT_CODES, order.payment_method, "Credit transfer")
+    screens = Screens(app)
+
+    flow = Flow(screens, order, tmp_path / "create")
+    screens.new_order()
+    try:
+        flow.debtor()
+    finally:
+        close_order(app, screens)
+    assert flow.warnings == ["Fakturama dropped the e-mail 'marta.klein@example.test' on Save"]
+
+    def no_create():
+        raise AssertionError("a second Debtor was started")
+
+    monkeypatch.setattr(screens, "open_new_debtor", no_create)
+    screens.new_order()
+    try:
+        Flow(screens, order, tmp_path / "reuse").debtor()
+    finally:
+        close_order(app, screens)
+    app.preflight()

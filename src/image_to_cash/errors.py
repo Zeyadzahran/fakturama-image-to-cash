@@ -21,3 +21,7 @@ class StepFailed(RunStopped):
 
 class UIFailed(Exception):
     """Fakturama did not do what the bot asked; the flow reports it as StepFailed of its step."""
+
+
+class DuplicateContact(UIFailed):
+    """Fakturama warns that another contact has the same name and street; a person decides."""

@@ -1,7 +1,7 @@
 import pytest
 
-from image_to_cash.errors import ManualReview, StepFailed, UIFailed
-from image_to_cash.flow import Existing, Flow
+from image_to_cash.errors import DuplicateContact, ManualReview, StepFailed, UIFailed
+from image_to_cash.flow import EMAIL, Existing, Flow, debtor_fields
 
 NORTHSTAR = {
     "No.": "CUST000001",
@@ -38,6 +38,11 @@ class FakeScreens:
         self.header = {}
         self.searches = []  # rows of the address selector, one list per search
         self.addresses = {}
+        self.methods = []  # what the Payment combo offers, one list per New Debtor
+        self.debtor = {}  # what the Debtor editor shows
+        self.saved_debtor = None  # what it shows after Save; None: the same
+        self.duplicate = False
+        self.duplicate_on_save = False
 
     def screenshot(self, path):
         self.calls.append("screenshot")
@@ -69,6 +74,40 @@ class FakeScreens:
         self.calls.append("order_addresses")
         return self.addresses
 
+    def cancel_selector(self):
+        self.calls.append("cancel_selector")
+
+    def open_new_debtor(self):
+        self.calls.append("open_new_debtor")
+
+    def debtor_payment_methods(self):
+        return self.methods.pop(0)
+
+    def close_new_debtor(self):
+        self.calls.append("close_new_debtor")
+
+    def create_payment_method(self, name, code):
+        self.calls.append(f"create_payment_method {name} {code}")
+
+    def fill_debtor(self, order):
+        self.calls.append("fill_debtor")
+        if self.duplicate:
+            raise DuplicateContact("There is already a contact with the same name and street")
+
+    def read_debtor(self, title="New Debtor"):
+        if title != "New Debtor" and self.saved_debtor is not None:
+            return dict(self.saved_debtor)
+        return dict(self.debtor)
+
+    def save_debtor(self):
+        self.calls.append("save_debtor")
+        if self.duplicate_on_save:
+            raise DuplicateContact("There is already a contact with the same name and street")
+        return "Northstar Office GmbH"
+
+    def close_editor(self, title):
+        self.calls.append(f"close_editor {title}")
+
     def find_documents(self, reference):
         self.calls.append(f"find_documents {reference}")
         return {
@@ -84,6 +123,15 @@ def screens(order):
         "Invoice addr.": tab_text(order.billing),
         "Delivery addr.": tab_text(order.delivery),
     }
+    return screens
+
+
+@pytest.fixture
+def creating(screens, order):
+    """No Debtor yet; after it is saved, the selector finds it."""
+    screens.searches = [[OTHER], [OTHER, NORTHSTAR]]
+    screens.methods = [["Pay Cash", "Bank Transfer"]]
+    screens.debtor = debtor_fields(order)
     return screens
 
 
@@ -207,3 +255,102 @@ def test_a_debtor_with_another_delivery_address_stops_for_review(flow, screens, 
 
     with pytest.raises(ManualReview, match="addresses differ from the image.*Delivery addr."):
         flow.debtor()
+
+
+def test_a_missing_debtor_is_created_saved_once_and_selected_again(flow, creating):
+    flow.debtor()
+
+    assert creating.calls == [
+        "search_addresses Northstar Office GmbH",
+        "cancel_selector",
+        "open_new_debtor",
+        "fill_debtor",
+        "save_debtor",
+        "close_editor Northstar Office GmbH",
+        "search_addresses Northstar Office GmbH",
+        "pick_address 1 CUST000001",
+        "order_addresses",
+    ]
+
+
+def test_a_missing_payment_method_is_created_in_a_fresh_debtor_editor(flow, creating):
+    creating.methods = [["Pay Cash"], ["Pay Cash", "Bank Transfer"]]
+
+    flow.debtor()
+
+    assert creating.calls[2:7] == [
+        "open_new_debtor",
+        "close_new_debtor",
+        "create_payment_method Bank Transfer Credit transfer",
+        "open_new_debtor",
+        "fill_debtor",
+    ]
+
+
+def test_a_payment_method_not_offered_after_saving_it_stops(flow, creating):
+    creating.methods = [["Pay Cash"], ["Pay Cash"]]
+
+    with pytest.raises(StepFailed, match="'Bank Transfer' was saved but is not offered"):
+        flow.debtor()
+    assert "fill_debtor" not in creating.calls
+
+
+def test_fakturamas_duplicate_warning_stops_for_review_before_save(flow, creating):
+    creating.duplicate = True
+
+    with pytest.raises(ManualReview, match="Fakturama warns: There is already a contact"):
+        flow.debtor()
+    assert "save_debtor" not in creating.calls
+
+
+def test_a_field_that_did_not_take_its_value_stops_before_save(flow, creating):
+    creating.debtor["Net or Gross"] = "---"
+
+    with pytest.raises(StepFailed, match="'Net or Gross': '---'.* before Save"):
+        flow.debtor()
+    assert "save_debtor" not in creating.calls
+
+
+def test_a_dropped_email_is_a_warning(flow, creating, order):
+    creating.saved_debtor = debtor_fields(order) | {EMAIL: ""}
+
+    flow.debtor()
+
+    assert flow.warnings == ["Fakturama dropped the e-mail 'marta.klein@example.test' on Save"]
+
+
+def test_any_other_change_on_save_stops(flow, creating, order):
+    creating.saved_debtor = debtor_fields(order) | {"Payment": ""}
+
+    with pytest.raises(StepFailed, match="'Payment': ''.* after Save"):
+        flow.debtor()
+
+
+def test_a_saved_debtor_the_selector_does_not_find_stops(flow, creating):
+    creating.searches = [[OTHER], [OTHER]]
+
+    with pytest.raises(StepFailed, match="saved Debtor is not in the address selector"):
+        flow.debtor()
+
+
+def test_wrong_addresses_on_a_new_debtor_are_a_failure_not_a_review(flow, creating, order):
+    creating.addresses["Delivery addr."] = tab_text(order.billing)
+
+    with pytest.raises(StepFailed, match="addresses differ from the image"):
+        flow.debtor()
+
+
+def test_fakturamas_duplicate_warning_on_save_also_stops_for_review(flow, creating):
+    creating.duplicate_on_save = True
+
+    with pytest.raises(ManualReview, match="Fakturama warns: There is already a contact"):
+        flow.debtor()
+
+
+def test_one_address_for_both_roles_stays_on_the_main_address(order):
+    order.delivery = order.billing
+
+    fields = debtor_fields(order)
+
+    assert fields["Main address: address type"] == "Invoice addr.,Delivery addr."
+    assert not any(field.startswith("additional address") for field in fields)

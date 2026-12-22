@@ -5,6 +5,11 @@ from datetime import date
 
 from image_to_cash.order.model import Address
 
+# The address tabs of a Debtor editor, and the roles in its address type popup.
+MAIN_ADDRESS = "Main address"
+SECOND_ADDRESS = "additional address #1"
+ROLES = ("Invoice addr.", "Delivery addr.")
+
 
 def fakturama_date(day: date) -> str:
     """A date as the Date field shows it: Jul 14, 2026."""
