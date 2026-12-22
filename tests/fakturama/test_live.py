@@ -1,6 +1,8 @@
 """Drive the real Fakturama. Open it on the test workspace with no editor open, then run
 uv run pytest -m live, and do not touch the keyboard or mouse until it ends."""
 
+import time
+
 import pytest
 import win32api
 import win32con
@@ -9,6 +11,7 @@ import win32gui
 from image_to_cash.errors import UIFailed
 from image_to_cash.fakturama.app import WM_INPUTLANGCHANGEREQUEST, connect, keyboard_language
 from image_to_cash.fakturama.controls import field_after_label, find, wait_until
+from image_to_cash.fakturama.grids import DOCUMENTS, ITEMS
 
 pytestmark = pytest.mark.live
 
@@ -44,14 +47,14 @@ def new_order(app):
     return app.editor("New Order")
 
 
-def discard_new_order(app):
-    """Close the New Order a test typed into: untick it in Save Parts, then OK (saves nothing)."""
+def discard(app, title="New Order"):
+    """Close an editor a test changed: untick it in Save Parts, then OK (saves nothing)."""
     app.keys("^w")
     parts = wait_until(app.dialogs, 3, "Save Parts")[0]
-    find(parts, "New Order", "ListItem").iface_selection_item.Select()
+    find(parts, title, "ListItem").iface_selection_item.Select()
     app.keys(" ")  # UIA cannot read the tick; Space clears it, as seen on screen
     find(parts, "OK", "Button").invoke()
-    wait_until(lambda: "*New Order" not in app.tabs(), 3, "the New Order to close")
+    wait_until(lambda: f"*{title}" not in app.tabs(), 3, f"{title} to close")
 
 
 def test_close_editor_closes_an_untouched_editor(app):
@@ -71,5 +74,72 @@ def test_type_and_paste_with_read_back(app):
 
     with pytest.raises(UIFailed, match="unsaved changes"):
         app.close_editor("New Order")
-    discard_new_order(app)
+    discard(app)
     app.preflight()
+
+
+def documents(app):
+    """The Documents view showing all Orders: (the view, its grid pane)."""
+    view = find(app.main(), "Documents", "Tab")
+    app.front()
+    app.click(find(view, "Orders", "TreeItem"))
+    # The grid is the one big pane with no children: UIA sees no rows or cells in it.
+    panes = [pane for pane in view.descendants(control_type="Pane") if not pane.children()]
+    grid = max(panes, key=lambda pane: pane.rectangle().height())
+    return view, grid
+
+
+def test_read_every_order_in_documents(app):
+    _view, grid = documents(app)
+
+    rows = app.read_rows(grid, DOCUMENTS, click_column="Document")
+
+    assert len(rows) >= 8
+    assert rows[0]["Document"] == "PO000001"
+    assert rows[0]["Cust.Ref."] == "WEB-2026-0714-A17"
+    assert len({row["Document"] for row in rows}) == len(rows)
+
+
+def test_an_empty_search_result_is_read_without_copying(app):
+    view, grid = documents(app)
+    search = field_after_label(view, "Search:")
+
+    # The search box reads back empty once it loses focus, so it is read back before Tab.
+    app.set_text(search, "NO-SUCH-REFERENCE", commit="")
+    try:
+        assert app.read_rows(grid, DOCUMENTS, click_column="Document") == []
+        assert app.dialogs() == []
+    finally:
+        app.set_text(search, "", commit="")
+
+
+def test_edit_an_items_cell_then_discard_it(app):
+    _view, grid = documents(app)
+    app.click_at(app.grid(grid).point(0, "Document"), double=True)
+    order = app.editor("PO000001", timeout=10)
+    items = max(
+        (pane for pane in order.descendants(control_type="Pane") if not pane.children()),
+        key=lambda pane: pane.rectangle().height(),
+    )
+
+    row = app.edit_cell(items, 0, "Qty.", "3", ITEMS)
+
+    assert (row["Item No."], row["Qty."], row["Price"]) == ("CHR-ERG-01", "3.00", "EUR 675")
+    discard(app, "PO000001")
+    _view, grid = documents(app)
+    assert app.read_rows(grid, DOCUMENTS, "Document")[0]["Total"] == "450.0"
+
+
+def test_save_a_throwaway_order_with_proof(app):
+    reference = f"TEST-SAVE-{time.strftime('%H%M%S')}"
+    order = new_order(app)
+    app.set_text(find(order, "Cust.Ref.", "Edit"), reference)
+
+    title = app.save("New Order")
+
+    assert title.startswith("PO")
+    assert not find(app.main(), "Save the current contents", "Button").is_enabled()
+    app.close_editor(title)
+    _view, grid = documents(app)
+    rows = app.read_rows(grid, DOCUMENTS, "Document")
+    assert [row["Document"] for row in rows if row["Cust.Ref."] == reference] == [title]

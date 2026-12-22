@@ -1,4 +1,5 @@
 import time
+from collections import Counter
 from pathlib import Path
 
 import win32api
@@ -6,13 +7,14 @@ import win32con
 import win32gui
 import win32process
 from PIL import ImageGrab
-from pywinauto import Desktop, keyboard
+from pywinauto import Desktop, keyboard, mouse
 from pywinauto.base_wrapper import BaseWrapper
 from pywinauto.findwindows import ElementAmbiguousError, ElementNotFoundError
 
 from image_to_cash.errors import UIFailed
 from image_to_cash.fakturama import clipboard
 from image_to_cash.fakturama.controls import escape_keys, find, read_value, wait_until
+from image_to_cash.fakturama.grids import Grid, parse_row
 
 MAIN_TITLE = r"Fakturama - .*"
 # The SWT class keeps a browser tab titled "Fakturama - ..." from counting as Fakturama.
@@ -22,6 +24,8 @@ NOT_DIALOGS = {"SysShadow", "tooltips_class32"}
 US_ENGLISH = "00000409"
 WM_INPUTLANGCHANGEREQUEST = 0x0050
 RELEASE_MODIFIERS = "{VK_SHIFT up}{VK_CONTROL up}{VK_MENU up}"
+EMPTY_RECHECK = 1.5
+SAVE_BUTTON = "Save the current contents"
 
 
 def connect() -> "App":
@@ -118,6 +122,12 @@ class App:
             raise UIFailed(f"another window is in front; did not click {control.window_text()!r}")
         control.click_input(double=double)
 
+    def click_at(self, point: tuple[int, int], double: bool = False) -> None:
+        """A real mouse click at a screen point (a grid cell), only while Fakturama is in front."""
+        if not self.in_front():
+            raise UIFailed(f"another window is in front; did not click at {point}")
+        (mouse.double_click if double else mouse.click)(coords=point)
+
     def set_text(
         self,
         control: BaseWrapper,
@@ -141,7 +151,8 @@ class App:
                 clipboard.put(text)
                 self.keys("^v")
             else:
-                self.keys(escape_keys(text))
+                # Delete clears the selection when the new text is empty.
+                self.keys(escape_keys(text) or "{DEL}")
             self.keys(commit)
             try:
                 wait_until(
@@ -170,6 +181,157 @@ class App:
         if dialogs := self.dialogs():
             find(dialogs[0], "Cancel", "Button").invoke()
             raise UIFailed(f"{title!r} has unsaved changes; left open ({dialogs[0].window_text()})")
+
+    def copy_row(self) -> str:
+        """Copy the selected grid row (Ctrl+C) and return the copied text."""
+        # The marker shows a copy that silently did nothing: the clipboard would still hold it.
+        marker = f"image-to-cash marker {time.monotonic_ns()}"
+        clipboard.put(marker)
+        self.keys("^c")
+        try:
+            return wait_until(lambda: (text := clipboard.get()) != marker and text, 2, "a copy")
+        except UIFailed:
+            # Ctrl+C with no row selected opens a modal Internal Error instead of copying.
+            for dialog in self.dialogs():
+                if dialog.window_text() == "Internal Error":
+                    find(dialog, "OK", "Button").invoke()
+                    raise UIFailed(
+                        "the grid is unreadable: Ctrl+C gave an Internal Error"
+                    ) from None
+            raise UIFailed("Ctrl+C copied nothing") from None
+
+    def grid(self, pane: BaseWrapper) -> Grid:
+        """The grid as a screenshot shows it, taken while Fakturama is in front."""
+        self.front()
+        box = pane.rectangle()
+        image = ImageGrab.grab(bbox=(box.left, box.top, box.right, box.bottom), all_screens=True)
+        # A screenshot shows whatever is on top, so the picture counts only if Fakturama was.
+        if not self.in_front():
+            raise UIFailed("another window came in front while taking the grid's picture")
+        return Grid.from_image(box.left, box.top, image)
+
+    def read_rows(
+        self, pane: BaseWrapper, columns: tuple[str, ...], click_column: str
+    ) -> list[dict[str, str]]:
+        """Every row of the grid, copied one at a time and read twice; [] for an empty grid.
+
+        click_column is a header to click in, chosen so the click selects the whole row.
+        """
+        grid = self.grid(pane)
+        # Ctrl+C on an empty grid opens an Internal Error, so emptiness comes from the picture.
+        # Right after a search or a click in the tree the grid can be blank for a moment, so an
+        # empty picture counts only if a second one agrees.
+        if grid.is_empty():
+            time.sleep(EMPTY_RECHECK)
+            grid = self.grid(pane)
+            if grid.is_empty():
+                return []
+        start = grid.point(0, click_column)
+        first, second = self.copy_rows(start), self.copy_rows(start)
+        # A click before the grid is ready can copy another list (seen in the address selector).
+        if first != second:
+            raise UIFailed(f"two reads of the grid differ: {first} and {second}")
+        return [parse_row(text, columns) for text in first]
+
+    def copy_rows(self, start: tuple[int, int]) -> list[str]:
+        """Copy from the first row down until a copy repeats, which means the last row.
+
+        Two identical rows next to each other end the list early; the caller checks the count
+        where it knows it (the lines of an order).
+        """
+        self.click_at(start)
+        # The grid may be scrolled down; Ctrl+Home selects its first row.
+        self.keys("^{HOME}")
+        rows = [self.copy_row()]
+        while True:
+            self.keys("{DOWN}")
+            text = self.copy_row()
+            if text == rows[-1]:
+                return rows
+            rows.append(text)
+
+    def edit_cell(
+        self,
+        pane: BaseWrapper,
+        row: int,
+        column: str,
+        text: str,
+        columns: tuple[str, ...],
+        click_column: str = "Pos.",
+    ) -> dict[str, str]:
+        """Type text into one grid cell, then copy the row again and return it for checking."""
+        grid = self.grid(pane)
+        point = grid.point(row, column)
+        self.click_at(point, double=True)
+
+        # The open cell's editor is the one control UIA shows inside the grid, with live bounds.
+        def editor() -> list[BaseWrapper]:
+            return [
+                edit
+                for edit in pane.descendants(control_type="Edit")
+                if (box := edit.rectangle()).left <= point[0] <= box.right
+                and box.top <= point[1] <= box.bottom
+            ]
+
+        wait_until(editor, 2, f"the {column!r} cell editor")
+        self.keys("^a" + (escape_keys(text) or "{DEL}") + "{ENTER}")
+        self.click_at(grid.point(row, click_column))
+        return parse_row(self.copy_row(), columns)
+
+    def errors(self) -> str:
+        """The text of Fakturama's Error view; "" while Fakturama has not opened it."""
+        main = self.main()
+        if not main.descendants(title="Error", control_type="TabItem"):
+            return ""
+        return read_value(find(find(main, "Error", "Tab"), None, "Edit"))
+
+    def save(self, title: str) -> str:
+        """Save the editor named title and return its new tab title, e.g. PO000009.
+
+        A save counts only when both signs show: the tab loses its * and takes the document
+        number, and Save turns disabled. Save is never pressed twice.
+        """
+        main = self.main()
+        tabs = [
+            tab
+            for tab in main.descendants(control_type="TabItem")
+            if tab.window_text().lstrip("*") == title
+        ]
+        if len(tabs) != 1:
+            raise UIFailed(f"{len(tabs)} tabs named {title!r} are open")
+        errors = self.error_text()
+        self.front()
+        # Once, Save did nothing until the editor's tab had been clicked.
+        self.click(tabs[0])
+        before = self.tabs()
+        find(main, SAVE_BUTTON, "Button").invoke()
+
+        def saved() -> str | None:
+            now = self.tabs()
+            # Counted, so a new title that another open tab already has still shows up.
+            new = [tab for tab in Counter(now) - Counter(before) if not tab.startswith("*")]
+            done = len(new) == 1 and f"*{title}" not in now
+            return (
+                new[0]
+                if done and not find(self.main(), SAVE_BUTTON, "Button").is_enabled()
+                else None
+            )
+
+        try:
+            return wait_until(saved, 10, f"{title!r} to save")
+        except UIFailed:
+            # Pressing Save again could save twice; the Error view says why it failed.
+            new_errors = self.error_text().removeprefix(errors).strip()
+            raise UIFailed(
+                f"no sign that {title!r} saved; Error view: {new_errors or 'nothing new'}"
+            ) from None
+
+    def error_text(self) -> str:
+        """errors() for a report: an unreadable Error view must not hide the real failure."""
+        try:
+            return self.errors()
+        except UIFailed as error:
+            return f"(Error view unreadable: {error})"
 
     def screenshot(self, path: Path) -> None:
         # all_screens: a second monitor can sit at negative coordinates.

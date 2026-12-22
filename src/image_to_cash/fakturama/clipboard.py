@@ -14,6 +14,17 @@ def put(text: str) -> None:
         win32clipboard.CloseClipboard()
 
 
+def get() -> str:
+    """The clipboard text, or "" if it holds no text."""
+    wait_until(open_clipboard, 1, "the clipboard")
+    try:
+        if not win32clipboard.IsClipboardFormatAvailable(win32clipboard.CF_UNICODETEXT):
+            return ""
+        return win32clipboard.GetClipboardData(win32clipboard.CF_UNICODETEXT)
+    finally:
+        win32clipboard.CloseClipboard()
+
+
 def open_clipboard() -> bool:
     # Another program may hold the clipboard for a moment.
     try:
