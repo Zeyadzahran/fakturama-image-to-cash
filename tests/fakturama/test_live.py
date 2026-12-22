@@ -12,6 +12,7 @@ from image_to_cash.errors import UIFailed
 from image_to_cash.fakturama.app import WM_INPUTLANGCHANGEREQUEST, connect, keyboard_language
 from image_to_cash.fakturama.controls import field_after_label, find, wait_until
 from image_to_cash.fakturama.grids import DOCUMENTS, ITEMS
+from image_to_cash.fakturama.screens import Screens, grid_pane
 
 pytestmark = pytest.mark.live
 
@@ -80,13 +81,16 @@ def test_type_and_paste_with_read_back(app):
 
 def documents(app):
     """The Documents view showing all Orders: (the view, its grid pane)."""
-    view = find(app.main(), "Documents", "Tab")
     app.front()
+    # Another view (terms of payment) may be in front of Documents in the same panel.
+    app.click(find(app.main(), "Documents", "Text"))
+    view = wait_until(
+        lambda: app.main().descendants(title="Documents", control_type="Tab"), 5, "Documents"
+    )[0]
     app.click(find(view, "Orders", "TreeItem"))
-    # The grid is the one big pane with no children: UIA sees no rows or cells in it.
-    panes = [pane for pane in view.descendants(control_type="Pane") if not pane.children()]
-    grid = max(panes, key=lambda pane: pane.rectangle().height())
-    return view, grid
+    # A search left by a stopped run would hide orders.
+    app.set_text(find(view, None, "Edit"), "", commit="")
+    return view, grid_pane(view)
 
 
 def test_read_every_order_in_documents(app):
@@ -115,6 +119,9 @@ def test_an_empty_search_result_is_read_without_copying(app):
 
 def test_edit_an_items_cell_then_discard_it(app):
     _view, grid = documents(app)
+    # An earlier read may have scrolled the grid down.
+    app.click_at(app.grid(grid).point(0, "Document"))
+    app.keys("^{HOME}")
     app.click_at(app.grid(grid).point(0, "Document"), double=True)
     order = app.editor("PO000001", timeout=10)
     items = max(
@@ -143,3 +150,14 @@ def test_save_a_throwaway_order_with_proof(app):
     _view, grid = documents(app)
     rows = app.read_rows(grid, DOCUMENTS, "Document")
     assert [row["Document"] for row in rows if row["Cust.Ref."] == reference] == [title]
+
+
+def test_find_documents_by_reference(app):
+    screens = Screens(app)
+
+    found = screens.find_documents("WEB-2026-0714-A17")
+
+    assert [row["Document"] for row in found["Orders"]] == ["PO000001"]
+    assert found["Invoices"] == []
+    assert screens.find_documents("NO-SUCH-REFERENCE") == {"Orders": [], "Invoices": []}
+    assert app.dialogs() == []
