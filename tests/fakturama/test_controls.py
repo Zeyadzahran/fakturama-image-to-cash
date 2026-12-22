@@ -1,7 +1,8 @@
 import pytest
 
 from image_to_cash.errors import UIFailed
-from image_to_cash.fakturama.controls import find
+from image_to_cash.fakturama.app import App
+from image_to_cash.fakturama.controls import escape_keys, find, wait_until
 
 
 class FakeParent:
@@ -31,3 +32,50 @@ def test_find_stops_when_nothing_matches():
 def test_find_stops_on_two_matches():
     with pytest.raises(UIFailed, match="2 of Edit 'Cust.Ref.' found"):
         find(FakeParent([EDIT, dict(EDIT)]), "Cust.Ref.", "Edit")
+
+
+@pytest.mark.parametrize(
+    ("text", "keys"),
+    [
+        ("+49 30 5550 1420", "{+}49 30 5550 1420"),
+        ("19%", "19{%}"),
+        ("Northstar (Berlin)", "Northstar {(}Berlin{)}"),
+        ("marta.klein@example.test", "marta.klein@example.test"),
+    ],
+)
+def test_escape_keys_types_text_literally(text, keys):
+    assert escape_keys(text) == keys
+
+
+class Key:
+    def __init__(self, name, pressed):
+        self.name, self.pressed = name, pressed
+
+    def run(self):
+        self.pressed.append(self.name)
+
+
+def test_keys_stop_at_the_key_where_another_window_comes_in_front(monkeypatch):
+    pressed, sent = [], []
+    in_front = iter([True, False])
+    monkeypatch.setattr(App, "in_front", lambda self: next(in_front))
+    monkeypatch.setattr(
+        "pywinauto.keyboard.parse_keys", lambda keys, **_: [Key(k, pressed) for k in keys]
+    )
+    monkeypatch.setattr("pywinauto.keyboard.send_keys", sent.append)
+
+    with pytest.raises(UIFailed, match="another window is in front"):
+        App(pid=1).keys("ab", pause=0)
+    assert pressed == ["a"]
+    assert sent == ["{VK_SHIFT up}{VK_CONTROL up}{VK_MENU up}"]
+
+
+def test_wait_until_returns_the_first_true_answer():
+    answers = iter([None, [], "dialog"])
+
+    assert wait_until(lambda: next(answers), timeout=5, what="a dialog") == "dialog"
+
+
+def test_wait_until_stops_after_the_timeout():
+    with pytest.raises(UIFailed, match="waiting for a dialog"):
+        wait_until(lambda: None, timeout=0.3, what="a dialog")
