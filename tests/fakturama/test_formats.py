@@ -10,6 +10,7 @@ from image_to_cash.fakturama.formats import (
     fakturama_date,
     gross_price,
     parse_discount,
+    parse_document_date,
     parse_money,
     parse_vat,
     vat_name,
@@ -83,3 +84,10 @@ def test_gross_price_is_rounded_to_cents():
 def test_a_copied_amount_is_rounded_to_cents():
     assert parse_money("EUR 89.991") == Decimal("89.99")
     assert parse_money("0.16000000000000003") == Decimal("0.16")
+
+
+def test_document_dates_as_java_prints_them():
+    assert parse_document_date("Tue Jul 14 00:00:00 EEST 2026") == date(2026, 7, 14)
+    assert parse_document_date("Tue Dec 22 00:00:00 EET 2026") == date(2026, 12, 22)
+    with pytest.raises(UIFailed, match="not a document date"):
+        parse_document_date("Jul 14, 2026")

@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from image_to_cash.errors import UIFailed
@@ -23,6 +23,14 @@ STANDARD_RATE = f"{STANDARD_CODE} (Standard rate)"
 def fakturama_date(day: date) -> str:
     """A date as the Date field shows it: Jul 14, 2026."""
     return f"{day:%b} {day.day}, {day.year}"
+
+
+def parse_document_date(text: str) -> date:
+    """A Documents row's date, copied as Java prints it: Tue Jul 14 00:00:00 EEST 2026."""
+    match = re.fullmatch(r"\w{3} (\w{3} \d{1,2}) [\d:]{8} \w+ (\d{4})", text)
+    if not match:
+        raise UIFailed(f"not a document date: {text!r}")
+    return datetime.strptime(f"{match[1]} {match[2]}", "%b %d %Y").date()
 
 
 def address_matches(shown: str, company: str, person: str, address: Address) -> bool:

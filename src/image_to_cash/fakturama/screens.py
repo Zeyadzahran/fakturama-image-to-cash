@@ -315,6 +315,10 @@ class Screens:
         totals["Shipping"] = read_value(right_of(shipping, editor.descendants(control_type="Edit")))
         return totals
 
+    def save(self, title: str) -> str:
+        """Save the Order or Invoice named title once and return its number."""
+        return self.app.save(title)
+
     def close_editor(self, title: str) -> None:
         self.app.show(title)
         self.app.close_editor(title)

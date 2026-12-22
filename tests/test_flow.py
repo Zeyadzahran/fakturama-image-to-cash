@@ -46,6 +46,18 @@ TOTALS = {
 }
 
 
+def document_row(number, reference):
+    """A Documents row of the sample order as find_documents returns it."""
+    return {
+        "Icon": "ICON_ORDER" if number.startswith("PO") else "ICON_INVOICE",
+        "Document": number,
+        "Date": "Tue Jul 14 00:00:00 EEST 2026",
+        "Cust.Ref.": reference,
+        "State": "COMMAND_ORDER_PENDING" if number.startswith("PO") else "COMMAND_CHECKED",
+        "Total": "678.3",
+    }
+
+
 def tab_text(address):
     """An Order address tab as Fakturama shows it."""
     lines = [
@@ -77,6 +89,8 @@ class FakeScreens:
         self.lines = []  # the Items lines, as copied
         self.line_changes = {}  # a line's index: what set_line shows other than the image
         self.totals = {}
+        self.rows = {}  # a document's number: what its Documents row shows other than usual
+        self.save_fails = False
 
     def screenshot(self, path):
         self.calls.append("screenshot")
@@ -174,9 +188,22 @@ class FakeScreens:
     def find_documents(self, reference):
         self.calls.append(f"find_documents {reference}")
         return {
-            node: [{"Document": number, "Cust.Ref.": reference} for number in numbers]
+            node: [
+                document_row(number, reference) | self.rows.get(number, {}) for number in numbers
+            ]
             for node, numbers in self.documents.items()
         }
+
+    def save(self, title):
+        self.calls.append(f"save {title}")
+        if self.save_fails:
+            raise UIFailed(f"no sign that {title!r} saved")
+        node, number = {
+            "New Order": ("Orders", "PO000012"),
+            "New Invoice": ("Invoices", "INV000007"),
+        }[title]
+        self.documents[node].append(number)
+        return number
 
 
 @pytest.fixture
@@ -586,3 +613,45 @@ def test_an_extra_line_fails(flow, stocked, order):
 
     with pytest.raises(StepFailed, match="3 lines, the image has 2"):
         flow.lines()
+
+
+def test_the_order_is_saved_once_and_listed(flow, screens):
+    flow.order_no = "PO000012"
+
+    flow.save_order()
+
+    assert screens.calls == ["save New Order", "find_documents WEB-2026-0714-A17"]
+
+
+def test_an_order_saved_under_another_number_fails(flow, screens):
+    flow.order_no = "PO000011"
+
+    with pytest.raises(StepFailed, match="saved as PO000012, not PO000011"):
+        flow.save_order()
+
+
+def test_no_sign_of_a_save_fails_without_a_second_save(flow, screens):
+    flow.order_no = "PO000012"
+    screens.save_fails = True
+
+    with pytest.raises(StepFailed, match="no sign"):
+        flow.save_order()
+    assert screens.calls.count("save New Order") == 1
+
+
+@pytest.mark.parametrize(
+    ("documents", "row", "message"),
+    [
+        ({"Orders": ["PO000003"]}, {}, "Documents lists"),
+        ({}, {"Total": "450.0"}, "the total 450.0"),
+        ({}, {"Date": "Wed Dec 23 00:00:00 EET 2026"}, "the date"),
+        ({}, {"State": "COMMAND_ORDER_CLOSED"}, "the state"),
+    ],
+)
+def test_a_saved_order_listed_wrong_fails(flow, screens, documents, row, message):
+    flow.order_no = "PO000012"
+    screens.documents |= documents
+    screens.rows = {"PO000012": row}
+
+    with pytest.raises(StepFailed, match=message):
+        flow.save_order()

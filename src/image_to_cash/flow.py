@@ -18,6 +18,7 @@ from image_to_cash.fakturama.formats import (
     fakturama_money,
     gross_price,
     parse_discount,
+    parse_document_date,
     parse_money,
     parse_vat,
     vat_name,
@@ -31,6 +32,9 @@ HEADER_MODES = {"Price mode": "Net", "VAT": "With VAT"}
 
 # A Debtor with these fields and other details is a near match: a person must decide.
 DEBTOR_KEY = ("Company", "First Name", "Name")
+
+# The State of an open Order, as a Documents row holds it.
+ORDER_OPEN = "COMMAND_ORDER_PENDING"
 
 # The one Debtor field Fakturama may empty on Save without a word (it rejects .test addresses).
 EMAIL = f"{MAIN_ADDRESS}: E-Mail"
@@ -187,6 +191,38 @@ class Flow:
                     raise StepFailed(name, f"{item.sku} shows {wrong}")
         with self.step("Order totals"):
             self.check_items(NEW_ORDER, "Order totals", StepFailed)
+
+    def save_order(self) -> None:
+        """Save the Order once; Documents must then list it, and no Invoice, for the reference."""
+        with self.step("Save Order"):
+            # No sign of a save stops the run: a second Save could make a second Order, and a
+            # rerun finds in Documents what happened.
+            number = self.screens.save(NEW_ORDER)
+            if number != self.order_no:
+                raise StepFailed("Save Order", f"saved as {number}, not {self.order_no}")
+            self.check_listed("Save Order", StepFailed)
+
+    def check_listed(self, step: str, stop: type[RunStopped]) -> None:
+        """Documents lists the run's Order, and its Invoice once there is one, for the
+        reference: each once, with the image's total, and the Order with the image's date."""
+        order = self.order
+        found = self.screens.find_documents(order.reference)
+        listed = {node: [row["Document"] for row in rows] for node, rows in found.items()}
+        expected = {
+            "Orders": [self.order_no],
+            "Invoices": [self.invoice_no] if self.invoice_no else [],
+        }
+        if listed != expected:
+            raise stop(step, f"Documents lists {listed} for {order.reference}, expected {expected}")
+        for row in found["Orders"] + found["Invoices"]:
+            if parse_money(row["Total"]) != order.gross_total:
+                raise stop(step, f"{row['Document']} has the total {row['Total']}")
+        row = found["Orders"][0]
+        if parse_document_date(row["Date"]) != order.order_date:
+            raise stop(step, f"{row['Document']} has the date {row['Date']}")
+        # The Order stays open after its Invoice too (brief).
+        if row["State"] != ORDER_OPEN:
+            raise stop(step, f"{row['Document']} has the state {row['State']}")
 
     def check_items(self, title: str, step: str, stop: type[RunStopped]) -> None:
         """The Order or Invoice named title has exactly the image's lines and totals."""
