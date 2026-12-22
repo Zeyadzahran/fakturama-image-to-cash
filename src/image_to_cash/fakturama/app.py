@@ -25,6 +25,8 @@ US_ENGLISH = "00000409"
 WM_INPUTLANGCHANGEREQUEST = 0x0050
 RELEASE_MODIFIERS = "{VK_SHIFT up}{VK_CONTROL up}{VK_MENU up}"
 EMPTY_RECHECK = 1.5
+# More rows than any list the bot reads; past it, the copies never repeat and the read stops.
+MAX_ROWS = 200
 SAVE_BUTTON = "Save the current contents"
 
 
@@ -270,12 +272,13 @@ class App:
         # The grid may be scrolled down; Ctrl+Home selects its first row.
         self.keys("^{HOME}")
         rows = [self.copy_row()]
-        while True:
+        while len(rows) <= MAX_ROWS:
             self.keys("{DOWN}")
             text = self.copy_row()
             if text == rows[-1]:
                 return rows
             rows.append(text)
+        raise UIFailed(f"read {MAX_ROWS} rows and the last copy still changed")
 
     def edit_cell(
         self,

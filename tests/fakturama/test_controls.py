@@ -150,6 +150,16 @@ def test_copy_row_stops_when_the_marker_is_still_there(monkeypatch):
         App(pid=1).copy_row()
 
 
+def test_copy_rows_stops_when_the_copies_never_repeat(monkeypatch):
+    rows = iter(range(1000))
+    monkeypatch.setattr(App, "click_at", lambda self, point: None)
+    monkeypatch.setattr(App, "keys", lambda self, keys: None)
+    monkeypatch.setattr(App, "copy_row", lambda self: f"row {next(rows)}")
+
+    with pytest.raises(UIFailed, match="read 200 rows"):
+        App(pid=1).copy_rows((0, 0))
+
+
 class FakeGrid:
     def __init__(self, empty):
         self.empty = empty
