@@ -1,7 +1,15 @@
+from decimal import Decimal
+
 import pytest
 
-from image_to_cash.errors import DuplicateContact, ManualReview, StepFailed, UIFailed
-from image_to_cash.flow import EMAIL, Existing, Flow, debtor_fields
+from image_to_cash.errors import (
+    DuplicateContact,
+    FollowUpExists,
+    ManualReview,
+    StepFailed,
+    UIFailed,
+)
+from image_to_cash.flow import EMAIL, Existing, Flow, Result, debtor_fields
 
 NORTHSTAR = {
     "No.": "CUST000001",
@@ -15,6 +23,58 @@ NORTHSTAR = {
     "Extra 2": "",
 }
 OTHER = NORTHSTAR | {"No.": "CUST000002", "Company": "Acme AG"}
+
+
+def copied_line(item):
+    """An Items line as Fakturama copies it, made from the image's line."""
+    return {
+        "Qty.": f"{item.quantity:.2f}",
+        "Item No.": item.sku,
+        "Name": item.description,
+        "VAT": copied_vat(f"{item.vat_pct / 100}"),
+        "U.Price": f"EUR {item.unit_net.normalize():f}",
+        "Discount": f"{-item.discount_pct / 100}",
+        "Price": f"EUR {item.line_net.normalize():f}",
+    }
+
+
+def copied_vat(rate, code="S", name="VAT 19%"):
+    """A VAT as a copied product or Items row holds it."""
+    return f"VAT taxValue: [{rate}] code: [{code}] description: [{name}] name: [{name}]"
+
+
+TOTALS = {
+    "Total Net": "€570.00",
+    "Discount": "0%",
+    "Shipping": "€0.00",
+    "VAT": "€108.30",
+    "Total": "€678.30",
+}
+
+
+# A New Invoice that copied the sample Order faithfully, before paid is ticked.
+INVOICE = {
+    "No.": "INV000007",
+    "Date": "Dec 22, 2026",
+    "Cust.Ref.": "WEB-2026-0714-A17",
+    "Order Date": "Jul 14, 2026",
+    "Price mode": "Net",
+    "VAT": "With VAT",
+    "Payment": "Bank Transfer",
+    "paid": "no",
+}
+
+
+def document_row(number, reference):
+    """A Documents row of the sample order as find_documents returns it."""
+    return {
+        "Icon": "ICON_ORDER" if number.startswith("PO") else "ICON_INVOICE",
+        "Document": number,
+        "Date": "Tue Jul 14 00:00:00 EEST 2026",
+        "Cust.Ref.": reference,
+        "State": "COMMAND_ORDER_PENDING" if number.startswith("PO") else "COMMAND_CHECKED",
+        "Total": "678.3",
+    }
 
 
 def tab_text(address):
@@ -43,6 +103,18 @@ class FakeScreens:
         self.saved_debtor = None  # what it shows after Save; None: the same
         self.duplicate = False
         self.duplicate_on_save = False
+        self.vats = []  # what the VATs list shows for a name, one list per search
+        self.products = []  # what the Products list shows for a SKU, one list per search
+        self.lines = []  # the Items lines, as copied
+        self.line_changes = {}  # a line's index: what set_line shows other than the image
+        self.totals = {}
+        self.rows = {}  # a document's number: what its Documents row shows other than usual
+        self.editors = {}  # an open Order or Invoice editor's title: its header and payment
+        self.invoice = {}  # what a New Invoice shows other than a faithful copy
+        self.follow_up_exists = False
+        self.after_save = {}  # what a saved Invoice shows other than before Save
+        self.crash_after_save = None  # a title whose Save works but is never confirmed
+        self.save_fails = False
 
     def screenshot(self, path):
         self.calls.append("screenshot")
@@ -60,8 +132,8 @@ class FakeScreens:
         self.header |= {"Date": f"{order_date:%b} {order_date.day}, {order_date.year}"}
         self.header |= {"Cust.Ref.": reference, "Price mode": "Net"}
 
-    def read_order_header(self):
-        return dict(self.header)
+    def read_document(self, title):
+        return dict(self.header if title == "New Order" else self.editors[title])
 
     def search_addresses(self, company):
         self.calls.append(f"search_addresses {company}")
@@ -70,8 +142,8 @@ class FakeScreens:
     def pick_address(self, index, row):
         self.calls.append(f"pick_address {index} {row['No.']}")
 
-    def order_addresses(self):
-        self.calls.append("order_addresses")
+    def order_addresses(self, title):
+        self.calls.append(f"order_addresses {title}")
         return self.addresses
 
     def cancel_selector(self):
@@ -108,12 +180,78 @@ class FakeScreens:
     def close_editor(self, title):
         self.calls.append(f"close_editor {title}")
 
+    def find_vats(self, name):
+        self.calls.append(f"find_vats {name}")
+        return [dict(row) for row in self.vats.pop(0)]
+
+    def create_vat(self, name, rate):
+        self.calls.append(f"create_vat {name} {rate}")
+
+    def find_products(self, sku):
+        self.calls.append(f"find_products {sku}")
+        return [dict(row) for row in self.products.pop(0)]
+
+    def create_product(self, sku, name, gross, vat):
+        self.calls.append(f"create_product {sku} {name} {gross} {vat}")
+
+    def add_product(self, sku):
+        self.calls.append(f"add_product {sku}")
+
+    def set_line(self, index, item):
+        self.calls.append(f"set_line {index} {item.sku}")
+        line = copied_line(item) | self.line_changes.get(index, {})
+        self.lines.append(line)
+        return dict(line)
+
+    def read_lines(self, title):
+        return [dict(line) for line in self.lines]
+
+    def read_totals(self, title):
+        return dict(self.totals)
+
     def find_documents(self, reference):
         self.calls.append(f"find_documents {reference}")
         return {
-            node: [{"Document": number, "Cust.Ref.": reference} for number in numbers]
+            node: [
+                document_row(number, reference) | self.rows.get(number, {}) for number in numbers
+            ]
             for node, numbers in self.documents.items()
         }
+
+    def create_invoice(self, order_no):
+        self.calls.append(f"create_invoice {order_no}")
+        if self.follow_up_exists:
+            raise FollowUpExists("There's already a follow-up of this document (INV000004).")
+        self.editors["New Invoice"] = INVOICE | self.invoice
+
+    def set_paid(self, title, day, value):
+        self.calls.append(f"set_paid {title} {day} {value}")
+        self.editors[title] |= {"paid": "yes", "at": f"{day:%b} {day.day}, {day.year}"}
+        self.editors[title] |= {"Value": f"€{value:,.2f}"}
+
+    def open_document(self, node, number):
+        self.calls.append(f"open_document {node} {number}")
+
+    def save(self, title):
+        self.calls.append(f"save {title}")
+        if self.save_fails:
+            raise UIFailed(f"no sign that {title!r} saved")
+        if title == self.crash_after_save:
+            # Saved, but the run stops before it can see the save.
+            self.crash_after_save = None
+            self.documents["Orders"].append("PO000012")
+            self.editors["PO000012"] = dict(self.header)
+            raise UIFailed("Fakturama stopped answering")
+        node, number = {
+            "New Order": ("Orders", "PO000012"),
+            "New Invoice": ("Invoices", "INV000007"),
+        }[title]
+        self.documents[node].append(number)
+        if title == "New Order":
+            self.editors[number] = dict(self.header)
+        if title in self.editors:
+            self.editors[number] = self.editors.pop(title) | self.after_save
+        return number
 
 
 @pytest.fixture
@@ -230,7 +368,7 @@ def test_one_exact_debtor_is_selected_and_its_addresses_checked(flow, screens):
     assert screens.calls == [
         "search_addresses Northstar Office GmbH",
         "pick_address 1 CUST000001",
-        "order_addresses",
+        "order_addresses New Order",
     ]
 
 
@@ -269,7 +407,7 @@ def test_a_missing_debtor_is_created_saved_once_and_selected_again(flow, creatin
         "close_editor Northstar Office GmbH",
         "search_addresses Northstar Office GmbH",
         "pick_address 1 CUST000001",
-        "order_addresses",
+        "order_addresses New Order",
     ]
 
 
@@ -354,3 +492,374 @@ def test_one_address_for_both_roles_stays_on_the_main_address(order):
 
     assert fields["Main address: address type"] == "Invoice addr.,Delivery addr."
     assert not any(field.startswith("additional address") for field in fields)
+
+
+VAT_19 = {
+    "Standard": "false",
+    "Name": "VAT 19%",
+    "Description": "VAT 19%",
+    "Value": "0.19",
+    "Code": "S (Standard rate)",
+}
+
+
+def test_an_existing_vat_is_reused(flow, screens):
+    screens.vats = [[VAT_19]]
+
+    assert flow.vat(Decimal("19")) == "VAT 19%"
+    assert screens.calls == ["find_vats VAT 19%"]
+
+
+def test_a_missing_vat_is_created_and_found_again(flow, screens):
+    screens.vats = [[], [VAT_19]]
+
+    assert flow.vat(Decimal("19")) == "VAT 19%"
+    assert screens.calls == ["find_vats VAT 19%", "create_vat VAT 19% 19", "find_vats VAT 19%"]
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        [VAT_19, VAT_19],
+        [VAT_19 | {"Value": "0.07"}],
+        [VAT_19 | {"Code": "E (Exempt from tax)"}],
+    ],
+)
+def test_an_existing_vat_that_differs_stops_for_review(flow, screens, shown):
+    screens.vats = [shown]
+
+    with pytest.raises(ManualReview):
+        flow.vat(Decimal("19"))
+    assert screens.calls[1:] == ["screenshot"]
+
+
+def test_a_saved_vat_that_is_not_listed_fails(flow, screens):
+    screens.vats = [[], []]
+
+    with pytest.raises(StepFailed, match="not in the VATs list"):
+        flow.vat(Decimal("19"))
+
+
+CHAIR = {
+    "Item No.": "CHR-ERG-01",
+    "Name": "Ergonomic Desk Chair",
+    "Description": "Ergonomic Desk Chair",
+    "Stock": "",
+    "Price": "297.5",
+    "VAT": copied_vat("0.19"),
+}
+
+
+def test_an_existing_product_is_reused(flow, screens, order):
+    screens.products = [[CHAIR]]
+
+    flow.product(order.items[0])
+
+    assert screens.calls == ["find_products CHR-ERG-01"]
+    assert flow.warnings == []
+
+
+def test_a_product_with_another_price_is_reused_with_a_warning(flow, screens, order):
+    screens.products = [[CHAIR | {"Price": "300.0"}]]
+
+    flow.product(order.items[0])
+
+    assert flow.warnings == [
+        "CHR-ERG-01 costs 300.00 gross in Fakturama, not 297.50; the line gets the image's net "
+        "price 250.00"
+    ]
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        [CHAIR, CHAIR],
+        [CHAIR | {"VAT": copied_vat("0.0", "E", "Tax-free")}],
+        [CHAIR | {"VAT": copied_vat("0.19", "E")}],
+    ],
+)
+def test_a_product_with_another_vat_or_twice_stops_for_review(flow, screens, order, shown):
+    screens.products = [shown]
+
+    with pytest.raises(ManualReview):
+        flow.product(order.items[0])
+    assert "create_product" not in " ".join(screens.calls)
+
+
+def test_a_missing_product_gets_its_vat_first_and_is_found_again(flow, screens, order):
+    screens.products = [[], [CHAIR]]
+    screens.vats = [[VAT_19]]
+
+    flow.product(order.items[0])
+
+    assert screens.calls == [
+        "find_products CHR-ERG-01",
+        "find_vats VAT 19%",
+        "create_product CHR-ERG-01 Ergonomic Desk Chair 297.50 VAT 19%",
+        "find_products CHR-ERG-01",
+    ]
+
+
+def test_a_saved_product_that_is_wrong_or_missing_fails(flow, screens, order):
+    screens.products = [[], [CHAIR | {"Price": "297.0"}], [], []]
+    screens.vats = [[VAT_19], [VAT_19]]
+
+    with pytest.raises(StepFailed, match="the saved product has the price 297.0"):
+        flow.product(order.items[0])
+    with pytest.raises(StepFailed, match="not in the Products list"):
+        flow.product(order.items[0])
+
+
+@pytest.fixture
+def stocked(screens, order):
+    """Both products exist with the image's VAT and price; the totals match the image."""
+    screens.products = [[CHAIR], [CHAIR | {"Item No.": "MAT-DESK-02", "Price": "47.6"}]]
+    screens.totals = dict(TOTALS)
+    return screens
+
+
+def test_lines_are_added_in_order_and_checked(flow, stocked):
+    flow.lines()
+
+    assert stocked.calls == [
+        "find_products CHR-ERG-01",
+        "add_product CHR-ERG-01",
+        "set_line 0 CHR-ERG-01",
+        "find_products MAT-DESK-02",
+        "add_product MAT-DESK-02",
+        "set_line 1 MAT-DESK-02",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("change", "shown"),
+    [
+        ({"Item No.": "CHR-ERG-02"}, "'Item No.': 'CHR-ERG-02'"),
+        ({"Discount": "0.0"}, "'Discount': Decimal('0.0')"),
+        ({"Price": "EUR 500"}, "'Price': Decimal('500.00')"),
+        ({"VAT": copied_vat("0.0", "E", "Tax-free")}, "'VAT': Decimal('0.0')"),
+    ],
+)
+def test_a_line_that_differs_from_the_image_fails(flow, stocked, change, shown):
+    stocked.line_changes = {0: change}
+
+    with pytest.raises(StepFailed, match="Line 1") as stop:
+        flow.lines()
+    assert shown in str(stop.value)
+    assert "add_product MAT-DESK-02" not in stocked.calls
+
+
+def test_wrong_totals_fail(flow, stocked):
+    stocked.totals["Shipping"] = "€4.90"
+
+    with pytest.raises(StepFailed, match=r"\[Order totals\] the totals show"):
+        flow.lines()
+
+
+def test_an_extra_line_fails(flow, stocked, order):
+    stocked.lines = [copied_line(order.items[1])]
+
+    with pytest.raises(StepFailed, match="3 lines, the image has 2"):
+        flow.lines()
+
+
+def test_the_order_is_saved_once_and_listed(flow, screens):
+    flow.order_no = "PO000012"
+
+    flow.save_order()
+
+    assert screens.calls == ["save New Order", "find_documents WEB-2026-0714-A17"]
+
+
+def test_an_order_saved_under_another_number_fails(flow, screens):
+    flow.order_no = "PO000011"
+
+    with pytest.raises(StepFailed, match="saved as PO000012, not PO000011"):
+        flow.save_order()
+
+
+def test_no_sign_of_a_save_fails_without_a_second_save(flow, screens):
+    flow.order_no = "PO000012"
+    screens.save_fails = True
+
+    with pytest.raises(StepFailed, match="no sign"):
+        flow.save_order()
+    assert screens.calls.count("save New Order") == 1
+
+
+@pytest.mark.parametrize(
+    ("documents", "row", "message"),
+    [
+        ({"Orders": ["PO000003"]}, {}, "Documents lists"),
+        ({}, {"Total": "450.0"}, "the total 450.0"),
+        ({}, {"Date": "Wed Dec 23 00:00:00 EET 2026"}, "the date"),
+        ({}, {"State": "COMMAND_ORDER_CLOSED"}, "the state"),
+    ],
+)
+def test_a_saved_order_listed_wrong_fails(flow, screens, documents, row, message):
+    flow.order_no = "PO000012"
+    screens.documents |= documents
+    screens.rows = {"PO000012": row}
+
+    with pytest.raises(StepFailed, match=message):
+        flow.save_order()
+
+
+@pytest.fixture
+def ordered(screens, order):
+    """The run's Order is saved and listed with its lines; no Invoice yet."""
+    screens.documents["Orders"].append("PO000012")
+    screens.lines = [copied_line(item) for item in order.items]
+    screens.totals = dict(TOTALS)
+    return screens
+
+
+def invoice_flow(flow):
+    flow.order_no = "PO000012"
+    return flow
+
+
+def test_the_invoice_is_checked_paid_and_saved_once(flow, ordered):
+    invoice_flow(flow).invoice()
+
+    assert ordered.calls == [
+        "create_invoice PO000012",
+        "order_addresses New Invoice",
+        "set_paid New Invoice 2026-07-18 678.30",
+        "save New Invoice",
+        "find_documents WEB-2026-0714-A17",
+    ]
+    assert flow.invoice_no == "INV000007"
+    assert ordered.editors["INV000007"]["Value"] == "€678.30"
+
+
+def test_an_unpaid_order_leaves_paid_clear(flow, ordered, order):
+    flow.order = order.model_copy(update={"paid_status": "UNPAID", "payment_date": None})
+
+    invoice_flow(flow).invoice()
+
+    assert "set_paid" not in " ".join(ordered.calls)
+    assert ordered.editors["INV000007"]["paid"] == "no"
+
+
+def test_an_existing_follow_up_stops_for_review(flow, ordered):
+    ordered.follow_up_exists = True
+
+    with pytest.raises(ManualReview, match="already a follow-up"):
+        invoice_flow(flow).invoice()
+
+
+def test_another_payment_method_on_the_invoice_stops_for_review(flow, ordered):
+    ordered.invoice = {"Payment": "Pay Cash"}
+
+    with pytest.raises(ManualReview, match="the Debtor pays by 'Pay Cash'"):
+        invoice_flow(flow).invoice()
+    assert "save New Invoice" not in ordered.calls
+
+
+@pytest.mark.parametrize(
+    "change", [{"Cust.Ref.": ""}, {"Order Date": "Dec 22, 2026"}, {"Price mode": "---"}]
+)
+def test_an_invoice_that_copied_wrong_fails_before_save(flow, ordered, change):
+    ordered.invoice = change
+
+    with pytest.raises(StepFailed, match=r"\[Invoice\] New Invoice shows"):
+        invoice_flow(flow).invoice()
+    assert "save New Invoice" not in ordered.calls
+
+
+def test_a_payment_lost_on_save_fails(flow, ordered):
+    ordered.after_save = {"Value": "€0.00"}
+
+    with pytest.raises(StepFailed, match="INV000007 shows {'Value': '€0.00'}"):
+        invoice_flow(flow).invoice()
+
+
+def saved_order(screens, order):
+    """What Fakturama holds after an earlier run saved the Order."""
+    screens.documents["Orders"].append("PO000012")
+    screens.editors["PO000012"] = {
+        "No.": "PO000012",
+        "Date": "Jul 14, 2026",
+        "Cust.Ref.": order.reference,
+        "Price mode": "Net",
+        "VAT": "With VAT",
+    }
+    screens.lines = [copied_line(item) for item in order.items]
+    screens.totals = dict(TOTALS)
+
+
+def test_a_fresh_run_makes_the_order_and_its_paid_invoice(flow, stocked):
+    stocked.searches = [[NORTHSTAR]]
+
+    result = flow.run()
+
+    assert result == Result("done", "PO000012", "INV000007", [])
+    assert [call for call in stocked.calls if call.startswith(("save", "create"))] == [
+        "save New Order",
+        "create_invoice PO000012",
+        "save New Invoice",
+    ]
+
+
+def test_a_run_stopped_after_saving_the_order_resumes_at_the_invoice(
+    flow, stocked, order, tmp_path
+):
+    stocked.searches = [[NORTHSTAR]]
+    stocked.crash_after_save = "New Order"
+    with pytest.raises(StepFailed, match="Save Order"):
+        flow.run()
+    stocked.calls.clear()
+
+    result = Flow(stocked, order, tmp_path / "rerun").run()
+
+    assert result.status == "done"
+    assert stocked.documents == {"Orders": ["PO000012"], "Invoices": ["INV000007"]}
+    assert stocked.calls[:3] == [
+        "find_documents WEB-2026-0714-A17",
+        "open_document Orders PO000012",
+        "order_addresses PO000012",
+    ]
+    assert "new_order" not in stocked.calls
+
+
+def test_an_existing_order_that_differs_stops_for_review(flow, screens, order):
+    saved_order(screens, order)
+    screens.editors["PO000012"]["Price mode"] = "Gross"
+
+    with pytest.raises(ManualReview, match="Order check"):
+        flow.run()
+    assert "create_invoice PO000012" not in screens.calls
+
+
+def test_a_rerun_after_both_documents_saves_nothing(flow, screens, order):
+    saved_order(screens, order)
+    screens.documents["Invoices"].append("INV000007")
+    screens.editors["INV000007"] = INVOICE | {
+        "paid": "yes",
+        "at": "Jul 18, 2026",
+        "Value": "€678.30",
+    }
+
+    result = flow.run()
+
+    assert result == Result("already done", "PO000012", "INV000007", [])
+    assert not [call for call in screens.calls if call.startswith(("save", "create", "new"))]
+
+
+def test_a_done_order_with_an_unpaid_invoice_stops_for_review(flow, screens, order):
+    saved_order(screens, order)
+    screens.documents["Invoices"].append("INV000007")
+    screens.editors["INV000007"] = dict(INVOICE)
+
+    with pytest.raises(ManualReview, match=r"\[Done check\] INV000007 shows"):
+        flow.run()
+
+
+def test_an_existing_order_listed_with_another_state_stops_before_the_invoice(flow, screens, order):
+    saved_order(screens, order)
+    screens.rows["PO000012"] = {"State": "COMMAND_ORDER_DONE"}
+
+    with pytest.raises(ManualReview, match=r"\[Order check\] PO000012 has the state"):
+        flow.run()
+    assert "create_invoice PO000012" not in screens.calls

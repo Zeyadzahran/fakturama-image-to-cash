@@ -25,6 +25,8 @@ US_ENGLISH = "00000409"
 WM_INPUTLANGCHANGEREQUEST = 0x0050
 RELEASE_MODIFIERS = "{VK_SHIFT up}{VK_CONTROL up}{VK_MENU up}"
 EMPTY_RECHECK = 1.5
+# More rows than any list the bot reads; past it, the copies never repeat and the read stops.
+MAX_ROWS = 200
 SAVE_BUTTON = "Save the current contents"
 
 
@@ -263,19 +265,21 @@ class App:
     def copy_rows(self, start: tuple[int, int]) -> list[str]:
         """Copy from the first row down until a copy repeats, which means the last row.
 
-        Two identical rows next to each other end the list early; the caller checks the count
-        where it knows it (the lines of an order).
+        On the last row, Down stays there in most grids; in the Items table it wraps to the
+        first row. A row equal to the one before it or to the first row ends the list early;
+        the caller checks the count where it knows it (the lines of an order).
         """
         self.click_at(start)
         # The grid may be scrolled down; Ctrl+Home selects its first row.
         self.keys("^{HOME}")
         rows = [self.copy_row()]
-        while True:
+        while len(rows) <= MAX_ROWS:
             self.keys("{DOWN}")
             text = self.copy_row()
-            if text == rows[-1]:
+            if text in (rows[-1], rows[0]):
                 return rows
             rows.append(text)
+        raise UIFailed(f"read {MAX_ROWS} rows and the last copy still changed")
 
     def edit_cell(
         self,

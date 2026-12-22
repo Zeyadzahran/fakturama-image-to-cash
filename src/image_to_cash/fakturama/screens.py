@@ -1,10 +1,12 @@
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 from pywinauto import Desktop
 from pywinauto.base_wrapper import BaseWrapper
 
-from image_to_cash.errors import DuplicateContact, UIFailed
+from image_to_cash.errors import DuplicateContact, FollowUpExists, UIFailed
+from image_to_cash.fakturama import clipboard
 from image_to_cash.fakturama.app import App
 from image_to_cash.fakturama.controls import (
     combo_items,
@@ -15,15 +17,36 @@ from image_to_cash.fakturama.controls import (
     row_after_label,
     wait_until,
 )
-from image_to_cash.fakturama.formats import MAIN_ADDRESS, ROLES, SECOND_ADDRESS, fakturama_date
-from image_to_cash.fakturama.grids import ADDRESSES, DOCUMENTS, parse_row
-from image_to_cash.order.model import Address, Order
+from image_to_cash.fakturama.formats import (
+    MAIN_ADDRESS,
+    NEW_INVOICE,
+    NEW_ORDER,
+    ROLES,
+    SECOND_ADDRESS,
+    STANDARD_RATE,
+    fakturama_date,
+    fakturama_money,
+    parse_money,
+)
+from image_to_cash.fakturama.grids import (
+    ADDRESSES,
+    DOCUMENTS,
+    ITEMS,
+    PRODUCTS,
+    VATS,
+    parse_row,
+)
+from image_to_cash.order.model import Address, Item, Order
 
-NEW_ORDER = "New Order"
 SELECTOR = "Select the address"
 ADDRESS_TABS = ("Invoice addr.", "Delivery addr.")
 NEW_DEBTOR = "New Debtor"
 NEW_PAYMENT = "New Term of Payment"
+NEW_VAT = "New TAX Rate"
+NEW_PRODUCT = "New product"
+PRODUCT_SELECTOR = "Select a product"
+# The totals under an Order's or Invoice's Items, by their field names.
+TOTALS = ("Total Net", "Discount", "VAT", "Total")
 
 # A new payment method gets no cash discount and no payment days.
 PAYMENT_TERMS = {"Cash discount": "0%", "Discount Days": "0", "Net Days": "0"}
@@ -48,11 +71,7 @@ class Screens:
     def find_documents(self, reference: str) -> dict[str, list[dict[str, str]]]:
         """The Orders and the Invoices whose Cust.Ref. is exactly reference."""
         app = self.app
-        app.front()
-        app.click(find(app.main(), "Documents", "Text"))
-        view = wait_until(
-            lambda: app.main().descendants(title="Documents", control_type="Tab"), 5, "Documents"
-        )[0]
+        view = self.open_view("Documents")
         found = {}
         for node in ("Orders", "Invoices"):
             app.click(find(view, node, "TreeItem"))
@@ -69,6 +88,104 @@ class Screens:
         app.set_text(find(view, None, "Edit"), "", commit="")
         return found
 
+    def open_document(self, node: str, number: str) -> None:
+        """Open the saved Order or Invoice number from its Documents list (Orders, Invoices)."""
+        app = self.app
+        view = self.open_view("Documents")
+        app.click(find(view, node, "TreeItem"))
+        app.set_text(find(view, None, "Edit"), number, commit="")
+        pane = grid_pane(view)
+        rows = app.read_rows(pane, DOCUMENTS, "Document")
+        if len(found := [i for i, row in enumerate(rows) if row["Document"] == number]) != 1:
+            raise UIFailed(f"{node} lists {len(found)} rows for {number}")
+        # Reading the rows moved the selection to the last one.
+        app.click_at(app.grid(pane).point(0, "Document"))
+        app.keys("^{HOME}")
+        app.click_at(app.grid(pane).point(found[0], "Document"), double=True)
+        app.editor(number, timeout=10)
+        app.set_text(find(self.open_view("Documents"), None, "Edit"), "", commit="")
+
+    def open_view(self, name: str) -> BaseWrapper:
+        """Show one of the lists under Data (Documents, VATs, Products) and return its view."""
+        app = self.app
+        app.front()
+        app.click(find(app.main(), name, "Text"))
+        return wait_until(lambda: app.main().descendants(title=name, control_type="Tab"), 5, name)[
+            0
+        ]
+
+    def find_vats(self, name: str) -> list[dict[str, str]]:
+        """The VATs named name, each with its VAT code, which only the VAT editor shows."""
+        app = self.app
+        view = self.open_view("VATs")
+        app.set_text(find(view, None, "Edit"), name, commit="")
+        pane = grid_pane(view)
+        rows = app.read_rows(pane, VATS, "Name")
+        found = [row for row in rows if row["Name"] == name]
+        if len(found) == 1:
+            # Reading the rows moved the selection to the last one.
+            app.click_at(app.grid(pane).point(0, "Name"))
+            app.keys("^{HOME}")
+            app.click_at(app.grid(pane).point(rows.index(found[0]), "Name"), double=True)
+            editor = app.editor(name, timeout=10)
+            found[0]["Code"] = read_value(find(editor, "VAT code (E-Invoice)", "ComboBox")).strip()
+            self.close_editor(name)
+        app.set_text(find(self.open_view("VATs"), None, "Edit"), "", commit="")
+        return found
+
+    def create_vat(self, name: str, rate: Decimal) -> None:
+        """Save a VAT with Name and Description name, the rate and the Standard rate code."""
+        app = self.app
+        self.open_view("VATs")
+        find(app.main(), "Create a new tax rate", "Button").invoke()
+        editor = app.editor(NEW_VAT)
+        app.set_text(find(editor, "Name", "Edit"), name)
+        app.set_text(find(editor, "Description", "Edit"), name)
+        app.set_text(
+            find(editor, "Value", "Edit"), f"{rate.normalize():f}", f"{rate.normalize():f}%"
+        )
+        code = find(editor, "VAT code (E-Invoice)", "ComboBox")
+        if read_value(code).strip() != STANDARD_RATE:
+            app.select(code, STANDARD_RATE)
+        self.close_editor(app.save(NEW_VAT))
+
+    def find_products(self, sku: str) -> list[dict[str, str]]:
+        """The products whose Item No. is exactly sku, from the Products list.
+
+        The list is used, not the Order's product selector: the selector closes by itself and
+        adds a line as soon as its search leaves one product, which may be another SKU.
+        """
+        app = self.app
+        view = self.open_view("Products")
+        app.set_text(find(view, None, "Edit"), sku, commit="")
+        rows = app.read_rows(grid_pane(view), PRODUCTS, "Item No.")
+        app.set_text(find(self.open_view("Products"), None, "Edit"), "", commit="")
+        return [row for row in rows if row["Item No."] == sku]
+
+    def create_product(self, sku: str, name: str, gross: Decimal, vat: str) -> None:
+        """Save a product: Item No. sku, Name and Description name, the gross price, the VAT
+        (by its Description), and cost price and Stock at zero (brief)."""
+        app = self.app
+        app.front()
+        find(app.main(), "Create a new product", "Button").invoke()
+        editor = app.editor(NEW_PRODUCT)
+        app.set_text(find(editor, "Item Number", "Edit"), sku)
+        app.set_text(find(editor, "Name", "Edit"), name)
+        # Description is a multi-line field: Tab would be typed into it.
+        app.set_text(find(editor, "Description", "Edit"), name, commit="^{TAB}")
+        app.select(find(editor, "VAT", "ComboBox"), vat)
+        # Set after the VAT: changing the VAT keeps the gross price (smoke test), but the price
+        # is read back last either way.
+        app.set_text(field_after_label(editor, "Price (gross)"), f"{gross}", fakturama_money(gross))
+        # Compared as amounts: the cost price shows €0.00 at first and 0 once a price is set.
+        shown = {
+            "cost price (net)": read_value(field_after_label(editor, "cost price (net)")),
+            "Stock": read_value(find(editor, "Stock", "Edit")),
+        }
+        if any(parse_money(value) != 0 for value in shown.values()):
+            raise UIFailed(f"the new product shows {shown}; both must be 0")
+        self.close_editor(app.save(NEW_PRODUCT))
+
     def new_order(self) -> str:
         """Open a New Order and return the No. Fakturama proposes."""
         self.app.front()
@@ -83,15 +200,27 @@ class Screens:
         app.set_text(find(editor, "Cust.Ref.", "Edit"), reference)
         app.select(field_after_label(editor, "Date", "ComboBox"), "Net")
 
-    def read_order_header(self) -> dict[str, str]:
-        editor = self.app.editor(NEW_ORDER)
-        return {
+    def read_document(self, title: str) -> dict[str, str]:
+        """The header of the Order or Invoice named title, and an Invoice's payment fields."""
+        editor = self.app.show(title)
+        fields = {
             "No.": read_value(field_after_label(editor, "No.")),
             "Date": read_value(field_after_label(editor, "Date")),
             "Cust.Ref.": read_value(find(editor, "Cust.Ref.", "Edit")),
             "Price mode": read_value(field_after_label(editor, "Date", "ComboBox")).strip(),
             "VAT": read_value(find(editor, "VAT", "ComboBox")).strip(),
         }
+        if editor.descendants(title="Order Date", control_type="Text"):
+            fields["Order Date"] = read_value(field_after_label(editor, "Order Date"))
+        if paid := editor.descendants(title="paid", control_type="CheckBox"):
+            combos = editor.descendants(control_type="ComboBox")
+            fields["Payment"] = read_value(right_of(paid[0], combos)).strip()
+            fields["paid"] = "yes" if paid[0].get_toggle_state() == 1 else "no"
+            # The date and the Value show only while paid is ticked.
+            if fields["paid"] == "yes":
+                fields["at"] = read_value(field_after_label(editor, "at"))
+                fields["Value"] = read_value(find(editor, "Value", "Edit"))
+        return fields
 
     def search_addresses(self, company: str) -> list[dict[str, str]]:
         """Open the Order's address selector, search for company, and read every row."""
@@ -132,10 +261,10 @@ class Screens:
             raise UIFailed(f"{len(found)} address selectors are open")
         return found[0]
 
-    def order_addresses(self) -> dict[str, str]:
-        """The text of the Order's Invoice and Delivery address tabs; "" for a missing tab."""
+    def order_addresses(self, title: str = NEW_ORDER) -> dict[str, str]:
+        """The text of an Order's or Invoice's address tabs; "" for a missing tab."""
         app = self.app
-        editor = app.show(NEW_ORDER)
+        editor = app.show(title)
         shown = {}
         for name in ADDRESS_TABS:
             if not (tab := editor.descendants(title=name, control_type="TabItem")):
@@ -146,11 +275,123 @@ class Screens:
             # text box can still be the other tab's.
             wait_until(tab[0].is_selected, 2, f"the {name} tab")
             shown[name] = wait_until(lambda: read_value(self.address_box(editor)), 2, name)
+        # Fakturama cannot save an Order or Invoice while its Delivery tab is selected: Save
+        # fails with "Failed to persist contents of part".
+        first = editor.descendants(title=ADDRESS_TABS[0], control_type="TabItem")
+        if first and not first[0].is_selected():
+            app.click(first[0])
+            wait_until(first[0].is_selected, 2, f"the {ADDRESS_TABS[0]} tab")
         return shown
 
     @staticmethod
     def address_box(editor: BaseWrapper) -> BaseWrapper:
         return right_of(address_icons(editor)[0], editor.descendants(control_type="Edit"))
+
+    def add_product(self, sku: str) -> None:
+        """Add a line for the product through the Order's product selector."""
+        app = self.app
+        before = {dialog.handle for dialog in app.dialogs()}
+        app.click(items_icon(app.show(NEW_ORDER)))
+        selector = wait_until(
+            lambda: [d for d in self.product_selectors() if d.handle not in before],
+            10,
+            "the product selector",
+        )[0]
+        search = find(selector, None, "Edit")
+        app.click(search)
+        wait_until(search.has_keyboard_focus, 1, "the search to take the focus")
+        # The selector closes and adds the line as soon as its search leaves one product, so
+        # the SKU is pasted in one go: the rest of a typed SKU would go into the Order.
+        clipboard.put(sku)
+        app.keys("^v")
+        try:
+            wait_until(lambda: not self.product_selectors(), 3, "the selector to close")
+            return
+        except UIFailed:
+            pass
+        # Other products contain the SKU, so the selector stays open: pick the exact one.
+        pane = grid_pane(selector)
+        rows = app.read_rows(pane, PRODUCTS, "Item No.")
+        if len(found := [i for i, row in enumerate(rows) if row["Item No."] == sku]) != 1:
+            raise UIFailed(f"the product selector shows {len(found)} rows with {sku}")
+        app.click_at(app.grid(pane).point(0, "Item No."))
+        app.keys("^{HOME}")
+        app.click_at(app.grid(pane).point(found[0], "Item No."))
+        if (copied := parse_row(app.copy_row(), PRODUCTS)["Item No."]) != sku:
+            raise UIFailed(f"clicked {copied} instead of {sku}")
+        find(selector, "OK", "Button").invoke()
+        wait_until(lambda: not self.product_selectors(), 5, "the selector to close")
+
+    def product_selectors(self) -> list[BaseWrapper]:
+        return [d for d in self.app.dialogs() if d.window_text() == PRODUCT_SELECTOR]
+
+    def set_line(self, index: int, item: Item) -> dict[str, str]:
+        """Give the line at index the image's Qty, net price and discount; return the line."""
+        app = self.app
+        pane = items_pane(app.show(NEW_ORDER))
+        row = app.edit_cell(pane, index, "Qty.", f"{item.quantity}", ITEMS)
+        if row["Item No."] != item.sku:
+            raise UIFailed(f"line {index + 1} is {row['Item No.']}, not {item.sku}")
+        # The product's own price, unless it differs from the image.
+        if parse_money(row["U.Price"]) != item.unit_net:
+            row = app.edit_cell(pane, index, "U.Price", f"{item.unit_net}", ITEMS)
+        if item.discount_pct:
+            row = app.edit_cell(pane, index, "Discount", f"{item.discount_pct}", ITEMS)
+        return row
+
+    def create_invoice(self, order_no: str) -> None:
+        """Open a New Invoice as a follow-up of the saved Order, so the two stay linked."""
+        app = self.app
+        editor = app.show(order_no)
+        before = {dialog.handle for dialog in app.dialogs()}
+        find(find(editor, "Create a follow-up document", "Group"), "Invoice", "Button").invoke()
+
+        def opened() -> list[BaseWrapper] | bool:
+            new = [d for d in app.dialogs() if d.handle not in before]
+            return new or f"*{NEW_INVOICE}" in app.tabs()
+
+        if isinstance(new := wait_until(opened, 10, "the New Invoice"), list):
+            texts = [text.window_text() for text in new[0].descendants(control_type="Text")]
+            if new[0].window_text() == "Warning":
+                # "There's already a follow-up of this document (INV...)": No makes nothing.
+                find(new[0], "No", "Button").invoke()
+                raise FollowUpExists(" ".join(texts))
+            raise UIFailed(f"{new[0].window_text()!r} opened: {texts}")
+        app.editor(NEW_INVOICE)
+
+    def set_paid(self, title: str, day: date, value: Decimal) -> None:
+        """Tick paid on the Invoice, and set the payment date and the paid amount."""
+        app = self.app
+        box = find(app.show(title), "paid", "CheckBox")
+        if box.get_toggle_state() != 1:
+            box.toggle()
+        editor = wait_until(
+            lambda: (
+                app.editor(title).descendants(title="Value", control_type="Edit")
+                and app.editor(title)
+            ),
+            3,
+            "the paid fields",
+        )
+        app.set_text(field_after_label(editor, "at"), fakturama_date(day), paste=True)
+        # Ticking paid fills Value with the total; it is typed anyway and read back.
+        app.set_text(find(editor, "Value", "Edit"), f"{value}", fakturama_money(value))
+
+    def read_lines(self, title: str = NEW_ORDER) -> list[dict[str, str]]:
+        """Every Items line of the Order or Invoice named title."""
+        return self.app.read_rows(items_pane(self.app.show(title)), ITEMS, "Pos.")
+
+    def read_totals(self, title: str = NEW_ORDER) -> dict[str, str]:
+        """The totals under the Items, and the shipping amount."""
+        editor = self.app.show(title)
+        totals = {name: read_value(find(editor, name, "Edit")) for name in TOTALS}
+        shipping = find(editor, "Shipping", "ComboBox")
+        totals["Shipping"] = read_value(right_of(shipping, editor.descendants(control_type="Edit")))
+        return totals
+
+    def save(self, title: str) -> str:
+        """Save the Order or Invoice named title once and return its number."""
+        return self.app.save(title)
 
     def close_editor(self, title: str) -> None:
         self.app.show(title)
@@ -358,6 +599,39 @@ def address_icons(editor: BaseWrapper) -> list[BaseWrapper]:
     if len(icons) != 2:
         raise UIFailed(f"found {len(icons)} icons under Addresses, expected 2")
     return sorted(icons, key=lambda icon: icon.rectangle().top)
+
+
+def items_icon(editor: BaseWrapper) -> BaseWrapper:
+    """The unnamed icon just under the Items label: it opens the product selector."""
+    label = find(editor, "Items", "Text").rectangle()
+    icons = [
+        icon
+        for icon in editor.descendants(control_type="Image")
+        if abs(icon.rectangle().right - label.right) <= 5
+        and label.bottom <= icon.rectangle().top < label.bottom + 20
+    ]
+    if len(icons) != 1:
+        raise UIFailed(f"found {len(icons)} icons under Items, expected 1")
+    return icons[0]
+
+
+def items_pane(editor: BaseWrapper) -> BaseWrapper:
+    """The Items grid: the innermost pane right of the Items label.
+
+    Unlike other grids it holds a cell editor, so grid_pane's scroll-bars rule does not fit.
+    """
+    label = find(editor, "Items", "Text").rectangle()
+    x, y = label.right + 20, (label.top + label.bottom) // 2
+    panes = [
+        pane
+        for pane in editor.descendants(control_type="Pane")
+        if (box := pane.rectangle()).left <= x <= box.right
+        and box.top <= y <= box.bottom
+        and not pane.children(control_type="Pane")
+    ]
+    if len(panes) != 1:
+        raise UIFailed(f"found {len(panes)} Items grids")
+    return panes[0]
 
 
 def grid_pane(parent: BaseWrapper) -> BaseWrapper:

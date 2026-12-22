@@ -1,6 +1,20 @@
 from datetime import date
+from decimal import Decimal
 
-from image_to_cash.fakturama.formats import address_matches, fakturama_date
+import pytest
+
+from image_to_cash.errors import UIFailed
+from image_to_cash.fakturama.formats import (
+    Vat,
+    address_matches,
+    fakturama_date,
+    gross_price,
+    parse_discount,
+    parse_document_date,
+    parse_money,
+    parse_vat,
+    vat_name,
+)
 
 
 def test_dates_look_like_the_date_field():
@@ -23,3 +37,57 @@ def test_an_address_tab_matches_in_both_forms(order):
     assert not matches(abroad.replace("Germany", "Austria"))
     assert not matches(home, order.delivery)
     assert not matches("")
+
+
+@pytest.mark.parametrize(
+    ("text", "amount"),
+    [("€570.00", "570.00"), ("€1,234.50", "1234.50"), ("EUR 675", "675"), ("297.5", "297.5")],
+)
+def test_amounts_in_every_form_fakturama_shows(text, amount):
+    assert parse_money(text) == Decimal(amount)
+
+
+@pytest.mark.parametrize("text", ["$500.00", "USD 450", "", "Free of shipping costs"])
+def test_another_currency_or_no_amount_stops_the_run(text):
+    with pytest.raises(UIFailed, match="not an amount in EUR"):
+        parse_money(text)
+
+
+def test_discounts_are_negative_fractions():
+    assert parse_discount("-0.1") == Decimal("10.0")
+    assert parse_discount("") == 0
+
+
+def test_a_copied_vat_object():
+    vat = (
+        "VAT taxValue: [0.19] salesEqualizationTax: [null] code: [S] description: [VAT 19%] "
+        "name: [VAT 19%] dateAdded: [Tue Dec 22 00:00:00 EET 2026] id: [2] validTo: [null]"
+    )
+
+    assert parse_vat(vat) == Vat("VAT 19%", Decimal("19.00"), "S")
+    with pytest.raises(UIFailed, match="not a copied VAT"):
+        parse_vat("VAT 19% (19.0%)")
+
+
+def test_one_name_per_rate():
+    assert vat_name(Decimal("19")) == "VAT 19%"
+    assert vat_name(Decimal("19.00")) == "VAT 19%"
+    assert vat_name(Decimal("7.5")) == "VAT 7.5%"
+
+
+def test_gross_price_is_rounded_to_cents():
+    assert gross_price(Decimal("250.00"), Decimal("19")) == Decimal("297.50")
+    assert gross_price(Decimal("40.00"), Decimal("19")) == Decimal("47.60")
+    assert gross_price(Decimal("0.05"), Decimal("10")) == Decimal("0.06")
+
+
+def test_a_copied_amount_is_rounded_to_cents():
+    assert parse_money("EUR 89.991") == Decimal("89.99")
+    assert parse_money("0.16000000000000003") == Decimal("0.16")
+
+
+def test_document_dates_as_java_prints_them():
+    assert parse_document_date("Tue Jul 14 00:00:00 EEST 2026") == date(2026, 7, 14)
+    assert parse_document_date("Tue Dec 22 00:00:00 EET 2026") == date(2026, 12, 22)
+    with pytest.raises(UIFailed, match="not a document date"):
+        parse_document_date("Jul 14, 2026")

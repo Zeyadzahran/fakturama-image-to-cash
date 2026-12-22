@@ -11,6 +11,10 @@ from image_to_cash.errors import UIFailed
 DOCUMENTS = ("Icon", "Document", "Date", "Name", "Cust.Ref.", "State", "Total", "Printed")
 # The last two columns are off screen in the selector and were null in every copy.
 ADDRESSES = ("No.", "First Name", "Name", "Company", "ZIP", "City", "Roles", "Extra 1", "Extra 2")
+# The Products list and the product selector. VAT is copied as the whole VAT object.
+PRODUCTS = ("Item No.", "Name", "Description", "Stock", "Price", "VAT")
+# Standard is true or false; Value is a fraction (0.19). The VAT code is not in the list.
+VATS = ("Standard", "Name", "Description", "Value")
 # Pos. is a row header and is not copied.
 ITEMS = (
     "Qty.",
@@ -117,6 +121,8 @@ def ocr_words(image: Image.Image) -> list[Word]:
 HEADERS = (
     ("Document", "Date", "Name", "Cust.Ref.", "State", "Total", "Printed"),
     ("No.", "First Name", "Name", "Company", "ZIP", "City"),
+    PRODUCTS,
+    VATS,
     (
         "Pos.",
         "Qty.",

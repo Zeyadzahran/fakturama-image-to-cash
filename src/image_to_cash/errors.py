@@ -25,3 +25,7 @@ class UIFailed(Exception):
 
 class DuplicateContact(UIFailed):
     """Fakturama warns that another contact has the same name and street; a person decides."""
+
+
+class FollowUpExists(UIFailed):
+    """Fakturama warns that the Order already has a follow-up document; a person decides."""

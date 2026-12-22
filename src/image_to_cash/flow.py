@@ -1,26 +1,49 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
+from decimal import Decimal
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from image_to_cash.errors import DuplicateContact, ManualReview, RunStopped, StepFailed, UIFailed
+from image_to_cash.errors import (
+    DuplicateContact,
+    FollowUpExists,
+    ManualReview,
+    RunStopped,
+    StepFailed,
+    UIFailed,
+)
 from image_to_cash.fakturama.formats import (
     MAIN_ADDRESS,
+    NEW_INVOICE,
+    NEW_ORDER,
     ROLES,
     SECOND_ADDRESS,
+    STANDARD_CODE,
+    STANDARD_RATE,
     address_matches,
     fakturama_date,
+    fakturama_money,
+    gross_price,
+    parse_discount,
+    parse_document_date,
+    parse_money,
+    parse_vat,
+    vat_name,
 )
 from image_to_cash.order.checks import PAYMENT_CODES
 from image_to_cash.order.matching import match_exact
-from image_to_cash.order.model import Order
+from image_to_cash.order.model import Item, Order
 
 # Fakturama's own words for the header the brief asks for: net prices, VAT added.
 HEADER_MODES = {"Price mode": "Net", "VAT": "With VAT"}
 
 # A Debtor with these fields and other details is a near match: a person must decide.
 DEBTOR_KEY = ("Company", "First Name", "Name")
+
+# The State of an open Order, as a Documents row holds it.
+ORDER_OPEN = "COMMAND_ORDER_PENDING"
 
 # The one Debtor field Fakturama may empty on Save without a word (it rejects .test addresses).
 EMAIL = f"{MAIN_ADDRESS}: E-Mail"
@@ -36,6 +59,16 @@ class Existing(Enum):
     FRESH = "nothing yet"
     ORDER_ONLY = "the Order, without its Invoice"
     DONE = "the Order and its Invoice"
+
+
+@dataclass
+class Result:
+    """How a run ended without a stop: the documents, and what did not stop it."""
+
+    status: str  # "done", or "already done" when a rerun found both documents
+    order_no: str
+    invoice_no: str
+    warnings: list[str]
 
 
 class Flow:
@@ -72,6 +105,35 @@ class Flow:
             # A lost screenshot must not hide the stop it was taken for.
             self.warnings.append(f"no screenshot of {name}: {error!r}")
 
+    def run(self) -> Result:
+        """The whole flow, from where Fakturama says the order stands.
+
+        Fakturama is the source of truth: an Order without its Invoice is checked and then
+        gets its Invoice, and an order with both is checked and left as it is.
+        """
+        existing = self.check_documents()
+        if existing is Existing.FRESH:
+            self.order_no = self.order_header()
+            self.debtor()
+            self.lines()
+            self.save_order()
+        elif existing is Existing.ORDER_ONLY:
+            with self.step("Order check"):
+                self.screens.open_document("Orders", self.order_no)
+                # Changed by hand, or another order with the same reference: a person decides.
+                self.check_document(self.order_no, "Order check", ManualReview)
+                self.check_listed("Order check", ManualReview)
+        if existing is not Existing.DONE:
+            self.invoice()
+            return Result("done", self.order_no, self.invoice_no, self.warnings)
+        with self.step("Done check"):
+            for node, number in (("Orders", self.order_no), ("Invoices", self.invoice_no)):
+                self.screens.open_document(node, number)
+                self.check_document(number, "Done check", ManualReview)
+            self.check_paid(self.invoice_no, "Done check", ManualReview)
+            self.check_listed("Done check", ManualReview)
+        return Result("already done", self.order_no, self.invoice_no, self.warnings)
+
     def check_documents(self) -> Existing:
         """Search Documents for the reference, so a rerun never makes a second Order."""
         reference = self.order.reference
@@ -102,7 +164,7 @@ class Flow:
                 "Cust.Ref.": self.order.reference,
                 **HEADER_MODES,
             }
-            header = self.screens.read_order_header()
+            header = self.screens.read_document(NEW_ORDER)
             if wrong := {
                 field: shown for field, shown in header.items() if shown != expected[field]
             }:
@@ -133,7 +195,7 @@ class Flow:
                     raise StepFailed("Debtor", "the saved Debtor is not in the address selector")
             self.screens.pick_address(index, rows[index])
             # On a Debtor the bot just made, a difference is its own failure, not a near match.
-            self.check_order_addresses(StepFailed if created else ManualReview)
+            self.check_addresses(NEW_ORDER, "Debtor", StepFailed if created else ManualReview)
 
     def create_debtor(self) -> None:
         """Save the image's customer as a Debtor, creating its payment method first if missing."""
@@ -166,18 +228,218 @@ class Flow:
         compare_debtor(shown, expected, "after Save")
         self.screens.close_editor(title)
 
-    def check_order_addresses(self, stop: type[RunStopped]) -> None:
-        """Both address tabs of the Order must show the image's addresses."""
+    def lines(self) -> None:
+        """Add the image's lines in order, each checked as it is made, then check the totals."""
+        for index, item in enumerate(self.order.items):
+            self.product(item)
+            name = f"Line {index + 1}"
+            with self.step(name):
+                self.screens.add_product(item.sku)
+                if wrong := line_differences(self.screens.set_line(index, item), item):
+                    raise StepFailed(name, f"{item.sku} shows {wrong}")
+        with self.step("Order totals"):
+            self.check_items(NEW_ORDER, "Order totals", StepFailed)
+
+    def save_order(self) -> None:
+        """Save the Order once; Documents must then list it, and no Invoice, for the reference."""
+        with self.step("Save Order"):
+            # No sign of a save stops the run: a second Save could make a second Order, and a
+            # rerun finds in Documents what happened.
+            number = self.screens.save(NEW_ORDER)
+            if number != self.order_no:
+                raise StepFailed("Save Order", f"saved as {number}, not {self.order_no}")
+            self.check_listed("Save Order", StepFailed)
+
+    def invoice(self) -> None:
+        """Make the Invoice from the saved Order, check what it copied, pay it, save it once."""
+        order = self.order
+        with self.step("Invoice"):
+            try:
+                self.screens.create_invoice(self.order_no)
+            except FollowUpExists as warning:
+                raise ManualReview("Invoice", f"Fakturama warns: {warning}") from warning
+            self.check_document(NEW_INVOICE, "Invoice", StepFailed)
+            shown = self.screens.read_document(NEW_INVOICE)
+            # The Invoice takes the Debtor's payment method; a reused Debtor may have another.
+            if shown["Payment"] != order.payment_method:
+                raise ManualReview(
+                    "Invoice",
+                    f"the Debtor pays by {shown['Payment']!r}, the image by "
+                    f"{order.payment_method!r}",
+                )
+            if order.paid:
+                self.screens.set_paid(NEW_INVOICE, order.payment_date, order.gross_total)
+            self.check_paid(NEW_INVOICE, "Invoice", StepFailed)
+            self.invoice_no = self.screens.save(NEW_INVOICE)
+            # Read back after Save too: a field Fakturama rejects is empty only then.
+            self.check_paid(self.invoice_no, "Invoice", StepFailed)
+            self.check_listed("Invoice", StepFailed)
+
+    def check_document(self, title: str, step: str, stop: type[RunStopped]) -> None:
+        """The Order or Invoice named title shows the image: header, addresses, lines, totals."""
+        order = self.order
+        shown = self.screens.read_document(title)
+        # An Invoice's own Date is today; it keeps the Order's date as Order Date.
+        date_field = "Order Date" if "Order Date" in shown else "Date"
+        expected = {
+            "Cust.Ref.": order.reference,
+            date_field: fakturama_date(order.order_date),
+            **HEADER_MODES,
+        }
+        if wrong := {field: shown[field] for field in expected if shown[field] != expected[field]}:
+            raise stop(step, f"{title} shows {wrong}, expected {expected}")
+        self.check_addresses(title, step, stop)
+        self.check_items(title, step, stop)
+
+    def check_paid(self, title: str, step: str, stop: type[RunStopped]) -> None:
+        """The Invoice is paid on the image's date with its whole total, or left unpaid."""
+        order = self.order
+        expected = {"paid": "no"}
+        if order.paid:
+            expected = {
+                "paid": "yes",
+                "at": fakturama_date(order.payment_date),
+                "Value": fakturama_money(order.gross_total),
+            }
+        shown = self.screens.read_document(title)
+        if wrong := {
+            field: shown.get(field) for field in expected if shown.get(field) != expected[field]
+        }:
+            raise stop(step, f"{title} shows {wrong}, expected {expected}")
+
+    def check_listed(self, step: str, stop: type[RunStopped]) -> None:
+        """Documents lists the run's Order, and its Invoice once there is one, for the
+        reference: each once, with the image's total, and the Order with the image's date."""
+        order = self.order
+        found = self.screens.find_documents(order.reference)
+        listed = {node: [row["Document"] for row in rows] for node, rows in found.items()}
+        expected = {
+            "Orders": [self.order_no],
+            "Invoices": [self.invoice_no] if self.invoice_no else [],
+        }
+        if listed != expected:
+            raise stop(step, f"Documents lists {listed} for {order.reference}, expected {expected}")
+        for row in found["Orders"] + found["Invoices"]:
+            if parse_money(row["Total"]) != order.gross_total:
+                raise stop(step, f"{row['Document']} has the total {row['Total']}")
+        row = found["Orders"][0]
+        if parse_document_date(row["Date"]) != order.order_date:
+            raise stop(step, f"{row['Document']} has the date {row['Date']}")
+        # The Order stays open after its Invoice too (brief).
+        if row["State"] != ORDER_OPEN:
+            raise stop(step, f"{row['Document']} has the state {row['State']}")
+
+    def check_items(self, title: str, step: str, stop: type[RunStopped]) -> None:
+        """The Order or Invoice named title has exactly the image's lines and totals."""
+        order = self.order
+        lines = self.screens.read_lines(title)
+        if len(lines) != len(order.items):
+            raise stop(step, f"{len(lines)} lines, the image has {len(order.items)}")
+        for line, item in zip(lines, order.items, strict=True):
+            if wrong := line_differences(line, item):
+                raise stop(step, f"the line {line['Item No.']} shows {wrong} for {item.sku}")
+        expected = {
+            "Total Net": fakturama_money(order.net_total),
+            "Discount": "0%",
+            "Shipping": fakturama_money(Decimal(0)),
+            "VAT": fakturama_money(order.vat_total),
+            "Total": fakturama_money(order.gross_total),
+        }
+        if (totals := self.screens.read_totals(title)) != expected:
+            raise stop(step, f"the totals show {totals}, expected {expected}")
+
+    def product(self, item: Item) -> None:
+        """Make sure one product with the line's SKU exists: reuse it, or create it (VAT first).
+
+        A reused product with another VAT stops for review; another price is only a warning,
+        because the line gets the image's price.
+        """
+        name = f"Product {item.sku}"
+        gross = gross_price(item.unit_net, item.vat_pct)
+        with self.step(name):
+            products = self.screens.find_products(item.sku)
+        created = not products
+        if created:
+            # Its own step, with its own screenshot on a stop.
+            vat = self.vat(item.vat_pct)
+        with self.step(name):
+            if created:
+                self.screens.create_product(item.sku, item.description, gross, vat)
+                products = self.screens.find_products(item.sku)
+                if not products:
+                    raise StepFailed(name, "the saved product is not in the Products list")
+            # On a product the bot just made, a difference is its own failure.
+            stop = StepFailed if created else ManualReview
+            if len(products) > 1:
+                raise stop(name, f"{len(products)} products have the Item No. {item.sku}")
+            product = products[0]
+            vat = parse_vat(product["VAT"])
+            if vat.rate != item.vat_pct or vat.code != STANDARD_CODE:
+                raise stop(name, f"the product has the VAT {vat.name!r} ({vat.rate}%, {vat.code})")
+            if (price := parse_money(product["Price"])) != gross:
+                if created:
+                    raise StepFailed(name, f"the saved product has the price {price}")
+                self.warnings.append(
+                    f"{item.sku} costs {price} gross in Fakturama, not {gross}; the line gets "
+                    f"the image's net price {item.unit_net}"
+                )
+
+    def vat(self, rate: Decimal) -> str:
+        """Find or create the VAT for a rate and return its Description, which the product
+        editor's VAT combo lists. One VAT with the name, the rate and code S is used."""
+        name = vat_name(rate)
+        with self.step("VAT"):
+            vats = self.screens.find_vats(name)
+            created = not vats
+            if created:
+                self.screens.create_vat(name, rate)
+                vats = self.screens.find_vats(name)
+                if not vats:
+                    raise StepFailed("VAT", f"the saved VAT {name!r} is not in the VATs list")
+            # On a VAT the bot just made, a difference is its own failure.
+            stop = StepFailed if created else ManualReview
+            if len(vats) > 1:
+                raise stop("VAT", f"{len(vats)} VATs are named {name!r}")
+            vat = vats[0]
+            if Decimal(vat["Value"]) * 100 != rate or vat["Code"] != STANDARD_RATE:
+                raise stop(
+                    "VAT", f"{name!r} has the value {vat['Value']} and the code {vat['Code']!r}"
+                )
+        return vat["Description"]
+
+    def check_addresses(self, title: str, step: str, stop: type[RunStopped]) -> None:
+        """Both address tabs of the Order or Invoice named title show the image's addresses."""
         order = self.order
         person = f"{order.first_name} {order.last_name}"
-        shown = self.screens.order_addresses()
+        shown = self.screens.order_addresses(title)
         expected = {"Invoice addr.": order.billing, "Delivery addr.": order.delivery}
         if wrong := {
             tab: shown[tab]
             for tab, address in expected.items()
             if not address_matches(shown[tab], order.company, person, address)
         }:
-            raise stop("Debtor", f"the Order's addresses differ from the image: {wrong}")
+            raise stop(step, f"the {title} addresses differ from the image: {wrong}")
+
+
+def line_differences(line: dict[str, str], item: Item) -> dict[str, object]:
+    """What an Items line, as copied, shows other than the image's line."""
+    shown = {
+        "Item No.": line["Item No."],
+        "Qty.": Decimal(line["Qty."]),
+        "U.Price": parse_money(line["U.Price"]),
+        "Discount": parse_discount(line["Discount"]),
+        "VAT": parse_vat(line["VAT"]).rate,
+        "Price": parse_money(line["Price"]),
+    }
+    expected = {
+        "Item No.": item.sku,
+        "Qty.": item.quantity,
+        "U.Price": item.unit_net,
+        "Discount": item.discount_pct,
+        "VAT": item.vat_pct,
+        "Price": item.line_net,
+    }
+    return {column: shown[column] for column in shown if shown[column] != expected[column]}
 
 
 def debtor_fields(order: Order) -> dict[str, str]:
