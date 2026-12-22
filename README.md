@@ -43,15 +43,13 @@ Six runs on the same new workspace, recorded on 2026-12-23. Each folder has `rep
 3. Build the Order. A New Order gets the date, the reference and Net mode. The Debtor is picked in the Order's address selector, or created with its payment method when no exact row exists. Each line's product is reused or created, its VAT first. Every typed value is read back. The totals are compared with the image, and the Order is saved once.
 4. Make the Invoice. The Invoice is created from the saved Order's follow-up area, so the two are linked. Its copied header, addresses, lines and totals are checked. Its payment method is set to the image's. A PAID image ticks paid with the payment date and the full total. The Invoice is saved once, read back, and both documents are checked in the Documents list.
 
-A run that stops can be run again. It resumes from what Fakturama holds, and never makes a second Order.
-
 ## Why it is built this way
 
-1. **A stop is cheap, a wrong record is not.** A misread SKU or a second Order looks fine in Fakturama, and someone has to find it later. A stopped run only has to be run again. So when the bot is unsure, it stops and says why.
-2. **Two readers, not one.** Gemini understands the layout, but can change a character. RapidOCR does not understand the layout, but does not invent text. A value is used only when both agree.
-3. **"Found" is believed at once, "not found" only once proven.** A missing record makes the bot create one, so a list must stay empty for 10 seconds, and two reads must agree, before the bot believes it.
-4. **Fakturama is the only record.** The bot keeps no state file. A rerun asks Fakturama what exists for the reference and goes on from there, so it also sees changes made by hand.
-5. **Nothing counts until it is read back.** Every typed value, saved document and list row is read again from the screen. Save is pressed once, and counts only when two signs show.
+1. When the bot is unsure, it stops and says why. A misread SKU or a second Order looks fine in Fakturama, and someone has to find it later. A stopped run only has to be run again.
+2. Two readers must agree on every value. Gemini follows the layout but can change a character. RapidOCR cannot follow the layout, but it does not invent text.
+3. A row that shows up is believed at once. A missing one makes the bot create a record, so a list must stay empty for 10 seconds, and two reads must agree, before the bot believes it.
+4. Fakturama is the only record. The bot keeps no state file. A rerun asks Fakturama what exists for the reference and goes on from there, so it never makes a second Order and also sees changes made by hand.
+5. Every typed value, saved document and list row is read again from the screen. Save is pressed once, and counts only when two signs show.
 
 ## Setup
 
@@ -99,7 +97,7 @@ Keep Fakturama on the main screen with no editor or dialog open. The bot types w
 
 ## What Fakturama does, found live
 
-The longer story of each problem, with its cause and the other options I considered, is in [docs/challenges.md](docs/challenges.md).
+Each problem's cause and the other options I considered are in [docs/challenges.md](docs/challenges.md).
 
 ![How the bot reads a Fakturama table](docs/images/grid-reading.png)
 

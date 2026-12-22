@@ -7,7 +7,7 @@ Most were found with small probe scripts against Fakturama 2.2.1 before the flow
 
 ### 1. The tables are invisible to UI Automation
 
-What showed: every list in Fakturama (Documents, Products, VATs, the selectors, the Items table) is a NatTable grid. UIA sees it as one pane with scroll bars. No rows, no cells, no text.
+What showed: every list in Fakturama (Documents, Products, VATs, the selectors, the Items table) is a NatTable grid. UIA sees it as one pane with scroll bars, with no rows, cells or text.
 
 Fix: the bot reads a grid from a screenshot and the clipboard.
 1. OCR of the header row gives each column's name and x range.
@@ -48,7 +48,7 @@ Code: `App.copy_rows`.
 
 ### 4. A false "not found" creates a duplicate
 
-This is the most dangerous mistake the bot can make. "Not found" makes it create something: a Debtor, a VAT, a product, or a whole Order.
+This is the most dangerous mistake the bot can make, because "not found" makes it create something: a Debtor, a VAT, a product, or a whole Order.
 
 What showed:
 - A list that is still loading looks empty in a screenshot.
@@ -79,7 +79,7 @@ Fix: dates are pasted from the clipboard (Ctrl+A, Ctrl+V, Tab). Multi-line field
 
 What showed: a combo item chosen through UIA shows in the field, and is gone after Save. Some items also end with a space (`Credit transfer `).
 
-Fix: combo items are picked with real arrow keys and read back after Save. Items are compared without surrounding spaces. If the combo offers the item zero times or more than once, the run stops instead of guessing.
+Fix: combo items are picked with real arrow keys and read back after Save. Items are compared without surrounding spaces. If the combo offers the item zero times or more than once, the run stops.
 
 Code: `App.select`.
 
@@ -115,7 +115,7 @@ Code: `App.save`.
 
 ### 10. A run that stops halfway must not make a second Order
 
-What showed: a run can stop after the Order is saved and before the Invoice, from a crash, a dialog or Ctrl+C. Running it again must not create a second Order. A second Invoice from the same Order opens a warning, which a careless click turns into a duplicate.
+What showed: a run can stop after the Order is saved and before the Invoice, from a crash, a dialog or Ctrl+C. A second Invoice from the same Order opens a warning, which a careless click turns into a duplicate.
 
 Fix: before anything else, the bot searches Documents for the order's reference.
 - Nothing found: a fresh start.
@@ -193,7 +193,7 @@ Code: `extraction/ocr.py` (`check_ocr`), `order/checks.py`, `MODELS` in `extract
 
 What showed: a Fakturama workspace has one currency, set in File > Preferences > General > Currency locale. A new workspace shows `$`. A locale such as Germany shows `570,00 €`, which the bot could not read.
 
-Fix: the bot reads the workspace's currency from the New Order's Total, before typing anything. Another currency than the image's stops the run for review. Another number format stops it too, and the message names the setting to change.
+Fix: the bot reads the workspace's currency from the New Order's Total, before typing anything. A currency other than the image's stops the run for review. Another number format stops it too, and the message names the setting to change.
 
 Code: `Screens.read_currency`, `fakturama/formats.py`.
 
