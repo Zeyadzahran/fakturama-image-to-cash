@@ -275,6 +275,12 @@ class Screens:
             # text box can still be the other tab's.
             wait_until(tab[0].is_selected, 2, f"the {name} tab")
             shown[name] = wait_until(lambda: read_value(self.address_box(editor)), 2, name)
+        # Fakturama cannot save an Order or Invoice while its Delivery tab is selected: Save
+        # fails with "Failed to persist contents of part".
+        first = editor.descendants(title=ADDRESS_TABS[0], control_type="TabItem")
+        if first and not first[0].is_selected():
+            app.click(first[0])
+            wait_until(first[0].is_selected, 2, f"the {ADDRESS_TABS[0]} tab")
         return shown
 
     @staticmethod
