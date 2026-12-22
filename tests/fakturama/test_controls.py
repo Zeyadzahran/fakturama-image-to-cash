@@ -148,3 +148,56 @@ def test_copy_row_stops_when_the_marker_is_still_there(monkeypatch):
 
     with pytest.raises(UIFailed, match="copied nothing"):
         App(pid=1).copy_row()
+
+
+class FakeGrid:
+    def __init__(self, empty):
+        self.empty = empty
+
+    def is_empty(self):
+        return self.empty
+
+    def point(self, row, column):
+        return (100, 200)
+
+
+def fake_rows(monkeypatch, copies, empty=(False,)):
+    """Each Ctrl+C returns the next text in copies; clicks and Down do nothing.
+
+    empty: what each picture of the grid shows, in order.
+    """
+    texts, pictures = iter(copies), iter(empty)
+    monkeypatch.setattr("image_to_cash.fakturama.app.EMPTY_RECHECK", 0)
+    monkeypatch.setattr(App, "grid", lambda self, pane: FakeGrid(next(pictures)))
+    monkeypatch.setattr(App, "click_at", lambda self, point: None)
+    monkeypatch.setattr(App, "keys", lambda self, keys: None)
+    monkeypatch.setattr(App, "copy_row", lambda self: next(texts))
+
+
+def test_read_rows_copies_until_a_row_repeats_and_reads_twice(monkeypatch):
+    fake_rows(monkeypatch, ["a\t1", "b\t2", "b\t2"] * 2)
+
+    rows = App(pid=1).read_rows(pane=None, columns=("name", "n"), click_column="name")
+
+    assert rows == [{"name": "a", "n": "1"}, {"name": "b", "n": "2"}]
+
+
+def test_read_rows_stops_when_the_two_reads_differ(monkeypatch):
+    fake_rows(monkeypatch, ["a\t1", "a\t1", "b\t2", "b\t2"])
+
+    with pytest.raises(UIFailed, match="two reads of the grid differ"):
+        App(pid=1).read_rows(pane=None, columns=("name", "n"), click_column="name")
+
+
+def test_read_rows_never_copies_an_empty_grid(monkeypatch):
+    fake_rows(monkeypatch, [], empty=(True, True))
+
+    assert App(pid=1).read_rows(pane=None, columns=("name", "n"), click_column="name") == []
+
+
+def test_read_rows_looks_again_when_the_grid_was_blank_for_a_moment(monkeypatch):
+    fake_rows(monkeypatch, ["a\t1", "a\t1"] * 2, empty=(True, False))
+
+    rows = App(pid=1).read_rows(pane=None, columns=("name", "n"), click_column="name")
+
+    assert rows == [{"name": "a", "n": "1"}]

@@ -6,13 +6,14 @@ import win32con
 import win32gui
 import win32process
 from PIL import ImageGrab
-from pywinauto import Desktop, keyboard
+from pywinauto import Desktop, keyboard, mouse
 from pywinauto.base_wrapper import BaseWrapper
 from pywinauto.findwindows import ElementAmbiguousError, ElementNotFoundError
 
 from image_to_cash.errors import UIFailed
 from image_to_cash.fakturama import clipboard
 from image_to_cash.fakturama.controls import escape_keys, find, read_value, wait_until
+from image_to_cash.fakturama.grids import Grid, parse_row
 
 MAIN_TITLE = r"Fakturama - .*"
 # The SWT class keeps a browser tab titled "Fakturama - ..." from counting as Fakturama.
@@ -22,6 +23,7 @@ NOT_DIALOGS = {"SysShadow", "tooltips_class32"}
 US_ENGLISH = "00000409"
 WM_INPUTLANGCHANGEREQUEST = 0x0050
 RELEASE_MODIFIERS = "{VK_SHIFT up}{VK_CONTROL up}{VK_MENU up}"
+EMPTY_RECHECK = 1.5
 
 
 def connect() -> "App":
@@ -118,6 +120,12 @@ class App:
             raise UIFailed(f"another window is in front; did not click {control.window_text()!r}")
         control.click_input(double=double)
 
+    def click_at(self, point: tuple[int, int], double: bool = False) -> None:
+        """A real mouse click at a screen point (a grid cell), only while Fakturama is in front."""
+        if not self.in_front():
+            raise UIFailed(f"another window is in front; did not click at {point}")
+        (mouse.double_click if double else mouse.click)(coords=point)
+
     def set_text(
         self,
         control: BaseWrapper,
@@ -141,7 +149,8 @@ class App:
                 clipboard.put(text)
                 self.keys("^v")
             else:
-                self.keys(escape_keys(text))
+                # Delete clears the selection when the new text is empty.
+                self.keys(escape_keys(text) or "{DEL}")
             self.keys(commit)
             try:
                 wait_until(
@@ -188,6 +197,56 @@ class App:
                         "the grid is unreadable: Ctrl+C gave an Internal Error"
                     ) from None
             raise UIFailed("Ctrl+C copied nothing") from None
+
+    def grid(self, pane: BaseWrapper) -> Grid:
+        """The grid as a screenshot shows it, taken while Fakturama is in front."""
+        self.front()
+        box = pane.rectangle()
+        image = ImageGrab.grab(bbox=(box.left, box.top, box.right, box.bottom), all_screens=True)
+        # A screenshot shows whatever is on top, so the picture counts only if Fakturama was.
+        if not self.in_front():
+            raise UIFailed("another window came in front while taking the grid's picture")
+        return Grid.from_image(box.left, box.top, image)
+
+    def read_rows(
+        self, pane: BaseWrapper, columns: tuple[str, ...], click_column: str
+    ) -> list[dict[str, str]]:
+        """Every row of the grid, copied one at a time and read twice; [] for an empty grid.
+
+        click_column is a header to click in, chosen so the click selects the whole row.
+        """
+        grid = self.grid(pane)
+        # Ctrl+C on an empty grid opens an Internal Error, so emptiness comes from the picture.
+        # Right after a search or a click in the tree the grid can be blank for a moment, so an
+        # empty picture counts only if a second one agrees.
+        if grid.is_empty():
+            time.sleep(EMPTY_RECHECK)
+            grid = self.grid(pane)
+            if grid.is_empty():
+                return []
+        start = grid.point(0, click_column)
+        first, second = self.copy_rows(start), self.copy_rows(start)
+        # A click before the grid is ready can copy another list (seen in the address selector).
+        if first != second:
+            raise UIFailed(f"two reads of the grid differ: {first} and {second}")
+        return [parse_row(text, columns) for text in first]
+
+    def copy_rows(self, start: tuple[int, int]) -> list[str]:
+        """Copy from the first row down until a copy repeats, which means the last row.
+
+        Two identical rows next to each other end the list early; the caller checks the count
+        where it knows it (the lines of an order).
+        """
+        self.click_at(start)
+        # The grid may be scrolled down; Ctrl+Home selects its first row.
+        self.keys("^{HOME}")
+        rows = [self.copy_row()]
+        while True:
+            self.keys("{DOWN}")
+            text = self.copy_row()
+            if text == rows[-1]:
+                return rows
+            rows.append(text)
 
     def screenshot(self, path: Path) -> None:
         # all_screens: a second monitor can sit at negative coordinates.

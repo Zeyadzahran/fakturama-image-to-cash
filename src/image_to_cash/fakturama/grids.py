@@ -2,8 +2,7 @@ from collections import Counter
 from dataclasses import dataclass
 
 import numpy as np
-from PIL import Image, ImageGrab
-from pywinauto.base_wrapper import BaseWrapper
+from PIL import Image
 
 from image_to_cash.errors import UIFailed
 
@@ -62,15 +61,13 @@ class Grid:
     row_height: int
 
     @classmethod
-    def read(cls, pane: BaseWrapper) -> "Grid":
-        box = pane.rectangle()
-        image = ImageGrab.grab(bbox=(box.left, box.top, box.right, box.bottom), all_screens=True)
+    def from_image(cls, left: int, top: int, image: Image.Image) -> "Grid":
+        """The grid in a screenshot of its pane, taken at (left, top) on screen."""
         header = header_words(ocr_words(image.crop((0, 0, image.width, HEADER_BAND))))
         if not header:
             raise UIFailed("no header row found in the grid")
         # Rows are as tall as the header row.
-        height = header_height(image, header)
-        return cls(box.left, box.top, image, header, height)
+        return cls(left, top, image, header, header_height(image, header))
 
     def column(self, name: str) -> tuple[int, int]:
         """The column's x range in the screenshot: from its header to the next header."""

@@ -9,6 +9,7 @@ import win32gui
 from image_to_cash.errors import UIFailed
 from image_to_cash.fakturama.app import WM_INPUTLANGCHANGEREQUEST, connect, keyboard_language
 from image_to_cash.fakturama.controls import field_after_label, find, wait_until
+from image_to_cash.fakturama.grids import DOCUMENTS
 
 pytestmark = pytest.mark.live
 
@@ -73,3 +74,38 @@ def test_type_and_paste_with_read_back(app):
         app.close_editor("New Order")
     discard_new_order(app)
     app.preflight()
+
+
+def documents(app):
+    """The Documents view showing all Orders: (the view, its grid pane)."""
+    view = find(app.main(), "Documents", "Tab")
+    app.front()
+    app.click(find(view, "Orders", "TreeItem"))
+    # The grid is the one big pane with no children: UIA sees no rows or cells in it.
+    panes = [pane for pane in view.descendants(control_type="Pane") if not pane.children()]
+    grid = max(panes, key=lambda pane: pane.rectangle().height())
+    return view, grid
+
+
+def test_read_every_order_in_documents(app):
+    _view, grid = documents(app)
+
+    rows = app.read_rows(grid, DOCUMENTS, click_column="Document")
+
+    assert len(rows) >= 8
+    assert rows[0]["Document"] == "PO000001"
+    assert rows[0]["Cust.Ref."] == "WEB-2026-0714-A17"
+    assert len({row["Document"] for row in rows}) == len(rows)
+
+
+def test_an_empty_search_result_is_read_without_copying(app):
+    view, grid = documents(app)
+    search = field_after_label(view, "Search:")
+
+    # The search box reads back empty once it loses focus, so it is read back before Tab.
+    app.set_text(search, "NO-SUCH-REFERENCE", commit="")
+    try:
+        assert app.read_rows(grid, DOCUMENTS, click_column="Document") == []
+        assert app.dialogs() == []
+    finally:
+        app.set_text(search, "", commit="")
