@@ -877,3 +877,26 @@ def test_an_existing_order_listed_with_another_state_stops_before_the_invoice(fl
     with pytest.raises(ManualReview, match=r"\[Order check\] PO000012 has the state"):
         flow.run()
     assert "create_invoice PO000012" not in screens.calls
+
+
+def test_a_run_logs_each_step_and_its_decisions(flow, stocked, caplog):
+    stocked.searches = [[NORTHSTAR]]
+
+    with caplog.at_level("INFO", logger="image_to_cash"):
+        flow.run()
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert messages[0] == "Documents check: start"
+    assert messages[1].startswith("Documents check: done in ")
+    assert messages[2] == "No document has the reference WEB-2026-0714-A17: a fresh start"
+    assert "CHR-ERG-01 exists: reusing it" in messages
+    assert messages[-1].startswith("Invoice: done in ")
+
+
+def test_a_stop_is_logged_with_its_reason(flow, screens, caplog):
+    with caplog.at_level("INFO", logger="image_to_cash"), pytest.raises(StepFailed):
+        with flow.step("Order header"):
+            raise UIFailed("Save is missing")
+
+    assert caplog.records[-1].levelname == "ERROR"
+    assert caplog.records[-1].getMessage().endswith(": Save is missing")

@@ -1,3 +1,5 @@
+import logging
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -45,6 +47,8 @@ DEBTOR_KEY = ("Company", "First Name", "Name")
 # The State of an open Order, as a Documents row holds it.
 ORDER_OPEN = "COMMAND_ORDER_PENDING"
 
+log = logging.getLogger("image_to_cash")
+
 # The one Debtor field Fakturama may empty on Save without a word (it rejects .test addresses).
 EMAIL = f"{MAIN_ADDRESS}: E-Mail"
 
@@ -86,15 +90,25 @@ class Flow:
     @contextmanager
     def step(self, name: str) -> Iterator[None]:
         """Run one step and take its screenshot; on a stop, name the step in the error."""
+        log.info("%s: start", name)
+        start = time.monotonic()
         try:
             yield
         except UIFailed as error:
+            log.error("%s: failed after %.1f s: %s", name, time.monotonic() - start, error)
             self.screenshot(name)
             raise StepFailed(name, str(error)) from error
-        except Exception:
+        except Exception as error:
+            log.error("%s: stopped after %.1f s: %s", name, time.monotonic() - start, error)
             self.screenshot(name)
             raise
+        log.info("%s: done in %.1f s", name, time.monotonic() - start)
         self.screenshot(name)
+
+    def warn(self, warning: str) -> None:
+        """Note a difference that does not stop the run; the report lists it."""
+        log.warning(warning)
+        self.warnings.append(warning)
 
     def screenshot(self, name: str) -> None:
         self.shots += 1
@@ -104,7 +118,7 @@ class Flow:
             self.screens.screenshot(path)
         except Exception as error:
             # A lost screenshot must not hide the stop it was taken for.
-            self.warnings.append(f"no screenshot of {name}: {error!r}")
+            self.warn(f"no screenshot of {name}: {error!r}")
 
     def run(self) -> Result:
         """The whole flow, from where Fakturama says the order stands.
@@ -150,11 +164,14 @@ class Flow:
                     "Documents check", f"{reference} has Orders {orders} and Invoices {invoices}"
                 )
         if not orders:
+            log.info("No document has the reference %s: a fresh start", reference)
             return Existing.FRESH
         self.order_no = orders[0]
         if not invoices:
+            log.info("%s exists without an Invoice: the run resumes at the Invoice", orders[0])
             return Existing.ORDER_ONLY
         self.invoice_no = invoices[0]
+        log.info("%s and %s exist: the run only checks them", orders[0], invoices[0])
         return Existing.DONE
 
     def order_header(self) -> str:
@@ -190,6 +207,7 @@ class Flow:
             index = match_exact(rows, wanted, DEBTOR_KEY, "Debtor")
             created = index is None
             if created:
+                log.info("No Debtor matches %s: creating it", order.company)
                 self.screens.cancel_selector()
                 self.create_debtor()
                 # Finding the new Debtor in the selector proves it was saved.
@@ -197,6 +215,7 @@ class Flow:
                 index = match_exact(rows, wanted, DEBTOR_KEY, "Debtor")
                 if index is None:
                     raise StepFailed("Debtor", "the saved Debtor is not in the address selector")
+            log.info("Selecting the Debtor %s", rows[index]["Company"])
             self.screens.pick_address(index, rows[index])
             # On a Debtor the bot just made, a difference is its own failure, not a near match.
             self.check_addresses(NEW_ORDER, "Debtor", StepFailed if created else ManualReview)
@@ -208,6 +227,7 @@ class Flow:
         # The combo lists each method's Description; the bot creates methods with Description
         # equal to the name.
         if method not in self.screens.debtor_payment_methods():
+            log.info("Payment method %s does not exist: creating it", method)
             # An open Debtor editor never offers a method saved after it opened (smoke test),
             # so the empty editor is closed and a fresh one opened.
             self.screens.close_new_debtor()
@@ -227,7 +247,7 @@ class Flow:
             raise ManualReview("Debtor", f"Fakturama warns: {warning}") from warning
         shown = self.screens.read_debtor(title)
         if shown[EMAIL] == "" and expected[EMAIL]:
-            self.warnings.append(f"Fakturama dropped the e-mail {expected[EMAIL]!r} on Save")
+            self.warn(f"Fakturama dropped the e-mail {expected[EMAIL]!r} on Save")
             shown[EMAIL] = expected[EMAIL]
         compare_debtor(shown, expected, "after Save")
         self.screens.close_editor(title)
@@ -363,8 +383,10 @@ class Flow:
         name = f"Product {item.sku}"
         with self.step(name):
             if products := self.screens.find_products(item.sku):
+                log.info("%s exists: reusing it", item.sku)
                 self.check_product(products, item, created=False)
                 return
+            log.info("%s does not exist: creating it", item.sku)
         # Its own step, with its own screenshot.
         vat = self.vat(item.vat_pct)
         with self.step(f"Create product {item.sku}"):
@@ -389,7 +411,7 @@ class Flow:
         if (price := parse_money(product["Price"])) != gross:
             if created:
                 raise StepFailed(name, f"the saved product has the price {price}")
-            self.warnings.append(
+            self.warn(
                 f"{item.sku} costs {price} gross in Fakturama, not {gross}; the line gets "
                 f"the image's net price {item.unit_net}"
             )
@@ -401,6 +423,9 @@ class Flow:
         with self.step("VAT"):
             vats = self.screens.find_vats(name)
             created = not vats
+            log.info(
+                "%s %s", name, "does not exist: creating it" if created else "exists: reusing it"
+            )
             if created:
                 self.screens.create_vat(name, rate)
                 vats = self.screens.find_vats(name)
