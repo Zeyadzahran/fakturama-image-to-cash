@@ -85,7 +85,7 @@ class Flow:
 
     @contextmanager
     def step(self, name: str) -> Iterator[None]:
-        """Run one step; on any stop, take a screenshot and name the step in the error."""
+        """Run one step and take its screenshot; on a stop, name the step in the error."""
         try:
             yield
         except UIFailed as error:
@@ -94,6 +94,7 @@ class Flow:
         except Exception:
             self.screenshot(name)
             raise
+        self.screenshot(name)
 
     def screenshot(self, name: str) -> None:
         self.shots += 1
@@ -122,6 +123,7 @@ class Flow:
                 self.screens.open_document("Orders", self.order_no)
                 # Changed by hand, or another order with the same reference: a person decides.
                 self.check_document(self.order_no, "Order check", ManualReview)
+                self.screenshot(f"Order {self.order_no}")
                 self.check_listed("Order check", ManualReview)
         if existing is not Existing.DONE:
             self.invoice()
@@ -130,7 +132,9 @@ class Flow:
             for node, number in (("Orders", self.order_no), ("Invoices", self.invoice_no)):
                 self.screens.open_document(node, number)
                 self.check_document(number, "Done check", ManualReview)
-            self.check_paid(self.invoice_no, "Done check", ManualReview)
+                if node == "Invoices":
+                    self.check_paid(number, "Done check", ManualReview)
+                self.screenshot(f"{node[:-1]} {number}")
             self.check_listed("Done check", ManualReview)
         return Result("already done", self.order_no, self.invoice_no, self.warnings)
 
@@ -273,6 +277,8 @@ class Flow:
             self.invoice_no = self.screens.save(NEW_INVOICE)
             # Read back after Save too: a field Fakturama rejects is empty only then.
             self.check_paid(self.invoice_no, "Invoice", StepFailed)
+            # The saved Invoice, before Documents is shown for the last check.
+            self.screenshot(f"Invoice {self.invoice_no}")
             self.check_listed("Invoice", StepFailed)
 
     def check_document(self, title: str, step: str, stop: type[RunStopped]) -> None:
@@ -355,34 +361,38 @@ class Flow:
         because the line gets the image's price.
         """
         name = f"Product {item.sku}"
+        with self.step(name):
+            if products := self.screens.find_products(item.sku):
+                self.check_product(products, item, created=False)
+                return
+        # Its own step, with its own screenshot.
+        vat = self.vat(item.vat_pct)
+        with self.step(f"Create product {item.sku}"):
+            gross = gross_price(item.unit_net, item.vat_pct)
+            self.screens.create_product(item.sku, item.description, gross, vat)
+            if not (products := self.screens.find_products(item.sku)):
+                raise StepFailed(name, "the saved product is not in the Products list")
+            self.check_product(products, item, created=True)
+
+    def check_product(self, products: list[dict[str, str]], item: Item, created: bool) -> None:
+        """The one product with the SKU has the image's VAT and, if the bot made it, price."""
+        name = f"Product {item.sku}"
         gross = gross_price(item.unit_net, item.vat_pct)
-        with self.step(name):
-            products = self.screens.find_products(item.sku)
-        created = not products
-        if created:
-            # Its own step, with its own screenshot on a stop.
-            vat = self.vat(item.vat_pct)
-        with self.step(name):
+        # On a product the bot just made, a difference is its own failure.
+        stop = StepFailed if created else ManualReview
+        if len(products) > 1:
+            raise stop(name, f"{len(products)} products have the Item No. {item.sku}")
+        product = products[0]
+        vat = parse_vat(product["VAT"])
+        if vat.rate != item.vat_pct or vat.code != STANDARD_CODE:
+            raise stop(name, f"the product has the VAT {vat.name!r} ({vat.rate}%, {vat.code})")
+        if (price := parse_money(product["Price"])) != gross:
             if created:
-                self.screens.create_product(item.sku, item.description, gross, vat)
-                products = self.screens.find_products(item.sku)
-                if not products:
-                    raise StepFailed(name, "the saved product is not in the Products list")
-            # On a product the bot just made, a difference is its own failure.
-            stop = StepFailed if created else ManualReview
-            if len(products) > 1:
-                raise stop(name, f"{len(products)} products have the Item No. {item.sku}")
-            product = products[0]
-            vat = parse_vat(product["VAT"])
-            if vat.rate != item.vat_pct or vat.code != STANDARD_CODE:
-                raise stop(name, f"the product has the VAT {vat.name!r} ({vat.rate}%, {vat.code})")
-            if (price := parse_money(product["Price"])) != gross:
-                if created:
-                    raise StepFailed(name, f"the saved product has the price {price}")
-                self.warnings.append(
-                    f"{item.sku} costs {price} gross in Fakturama, not {gross}; the line gets "
-                    f"the image's net price {item.unit_net}"
-                )
+                raise StepFailed(name, f"the saved product has the price {price}")
+            self.warnings.append(
+                f"{item.sku} costs {price} gross in Fakturama, not {gross}; the line gets "
+                f"the image's net price {item.unit_net}"
+            )
 
     def vat(self, rate: Decimal) -> str:
         """Find or create the VAT for a rate and return its Description, which the product

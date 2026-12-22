@@ -15,6 +15,7 @@ from image_to_cash.errors import UIFailed
 from image_to_cash.fakturama import clipboard
 from image_to_cash.fakturama.controls import combo_items, escape_keys, find, read_value, wait_until
 from image_to_cash.fakturama.grids import Grid, parse_row
+from image_to_cash.fakturama.marks import Box, draw_marks
 
 MAIN_TITLE = r"Fakturama - .*"
 # The SWT class keeps a browser tab titled "Fakturama - ..." from counting as Fakturama.
@@ -364,11 +365,17 @@ class App:
         except UIFailed as error:
             return f"(Error view unreadable: {error})"
 
-    def screenshot(self, path: Path) -> None:
+    def screenshot(self, path: Path, marks: list[tuple[Box, str]] = ()) -> None:
+        """Save the main window; marks are screen rectangles to box, with their labels."""
         # all_screens: a second monitor can sit at negative coordinates.
         box = self.main().rectangle()
         image = ImageGrab.grab(bbox=(box.left, box.top, box.right, box.bottom), all_screens=True)
-        image.save(path)
+        inside = [
+            ((left - box.left, top - box.top, right - box.left, bottom - box.top), label)
+            for (left, top, right, bottom), label in marks
+            if box.left <= left < right <= box.right and box.top <= top < bottom <= box.bottom
+        ]
+        draw_marks(image, inside).save(path)
 
 
 def keyboard_language(window: int) -> int:

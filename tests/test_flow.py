@@ -94,6 +94,7 @@ class FakeScreens:
     def __init__(self) -> None:
         self.calls: list[str] = []
         self.screenshot_fails = False
+        self.shots = []  # the file names of the screenshots taken
         self.documents = {"Orders": [], "Invoices": []}
         self.header = {}
         self.searches = []  # rows of the address selector, one list per search
@@ -117,7 +118,7 @@ class FakeScreens:
         self.save_fails = False
 
     def screenshot(self, path):
-        self.calls.append("screenshot")
+        self.shots.append(path.name)
         if self.screenshot_fails:
             raise UIFailed("cannot find the Fakturama window")
         path.write_bytes(b"png")
@@ -278,11 +279,11 @@ def flow(screens, order, tmp_path):
     return Flow(screens, order, tmp_path / "run")
 
 
-def test_a_step_that_works_takes_no_screenshot(flow, screens):
+def test_a_step_that_works_ends_with_its_screenshot(flow, screens):
     with flow.step("Order header"):
         pass
 
-    assert screens.calls == []
+    assert screens.shots == ["01-order-header.png"]
 
 
 def test_a_ui_failure_becomes_a_step_failure_with_a_screenshot(flow, tmp_path):
@@ -298,7 +299,7 @@ def test_a_review_stop_keeps_its_kind_and_gets_a_screenshot(flow, screens):
         with flow.step("Debtor"):
             raise ManualReview("Debtor", "2 exact matches")
 
-    assert screens.calls == ["screenshot"]
+    assert screens.shots == ["01-debtor.png"]
 
 
 def test_a_failed_screenshot_is_a_warning_and_the_stop_is_kept(flow, screens):
@@ -345,7 +346,7 @@ def test_more_documents_than_one_run_makes_stop_for_review(flow, screens, docume
 
     with pytest.raises(ManualReview, match="WEB-2026-0714-A17 has Orders"):
         flow.check_documents()
-    assert screens.calls[-1] == "screenshot"
+    assert screens.shots == ["01-documents-check.png"]
 
 
 def test_the_header_keeps_the_proposed_number(flow, screens):
@@ -530,7 +531,7 @@ def test_an_existing_vat_that_differs_stops_for_review(flow, screens, shown):
 
     with pytest.raises(ManualReview):
         flow.vat(Decimal("19"))
-    assert screens.calls[1:] == ["screenshot"]
+    assert screens.shots == ["01-vat.png"]
 
 
 def test_a_saved_vat_that_is_not_listed_fails(flow, screens):
@@ -794,6 +795,19 @@ def test_a_fresh_run_makes_the_order_and_its_paid_invoice(flow, stocked):
 
     result = flow.run()
 
+    assert stocked.shots == [
+        "01-documents-check.png",
+        "02-order-header.png",
+        "03-debtor.png",
+        "04-product-chr-erg-01.png",
+        "05-line-1.png",
+        "06-product-mat-desk-02.png",
+        "07-line-2.png",
+        "08-order-totals.png",
+        "09-save-order.png",
+        "10-invoice-inv000007.png",
+        "11-invoice.png",
+    ]
     assert result == Result("done", "PO000012", "INV000007", [])
     assert [call for call in stocked.calls if call.startswith(("save", "create"))] == [
         "save New Order",

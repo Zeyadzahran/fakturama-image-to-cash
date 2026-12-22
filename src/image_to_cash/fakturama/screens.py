@@ -62,11 +62,29 @@ class Screens:
 
     def __init__(self, app: App) -> None:
         self.app = app
+        # The fields read back since the last screenshot, boxed on it.
+        self.marks: dict[str, BaseWrapper] = {}
+
+    def read(self, control: BaseWrapper, name: str) -> str:
+        """A field's value, remembered so the next screenshot boxes it."""
+        self.marks[name] = control
+        return read_value(control)
 
     def screenshot(self, path: Path) -> None:
+        """Save Fakturama's window with a box around each field read since the last one."""
         # A screen grab shows whatever is on top, so Fakturama comes to the front first.
         self.app.front()
-        self.app.screenshot(path)
+        marks = []
+        for name, control in self.marks.items():
+            # A field in a closed editor or a hidden tab is not boxed.
+            try:
+                if control.is_visible():
+                    box = control.rectangle()
+                    marks.append(((box.left, box.top, box.right, box.bottom), name))
+            except Exception:  # UIA raises several kinds of error for a gone element
+                continue
+        self.marks = {}
+        self.app.screenshot(path, marks)
 
     def find_documents(self, reference: str) -> dict[str, list[dict[str, str]]]:
         """The Orders and the Invoices whose Cust.Ref. is exactly reference."""
@@ -85,7 +103,8 @@ class Screens:
                 raise UIFailed(f"the {node} list shows other documents: {wrong}")
             # Search also matches part of a reference, and other columns.
             found[node] = [row for row in rows if row["Cust.Ref."] == reference]
-        app.set_text(find(view, None, "Edit"), "", commit="")
+        # The search stays, so the step's screenshot shows the reference's documents.
+        self.marks["Documents found"] = grid_pane(view)
         return found
 
     def open_document(self, node: str, number: str) -> None:
@@ -204,22 +223,25 @@ class Screens:
         """The header of the Order or Invoice named title, and an Invoice's payment fields."""
         editor = self.app.show(title)
         fields = {
-            "No.": read_value(field_after_label(editor, "No.")),
-            "Date": read_value(field_after_label(editor, "Date")),
-            "Cust.Ref.": read_value(find(editor, "Cust.Ref.", "Edit")),
-            "Price mode": read_value(field_after_label(editor, "Date", "ComboBox")).strip(),
-            "VAT": read_value(find(editor, "VAT", "ComboBox")).strip(),
+            "No.": self.read(field_after_label(editor, "No."), "No."),
+            "Date": self.read(field_after_label(editor, "Date"), "Date"),
+            "Cust.Ref.": self.read(find(editor, "Cust.Ref.", "Edit"), "Cust.Ref."),
+            "Price mode": self.read(
+                field_after_label(editor, "Date", "ComboBox"), "Price mode"
+            ).strip(),
+            "VAT": self.read(find(editor, "VAT", "ComboBox"), "VAT mode").strip(),
         }
         if editor.descendants(title="Order Date", control_type="Text"):
-            fields["Order Date"] = read_value(field_after_label(editor, "Order Date"))
+            fields["Order Date"] = self.read(field_after_label(editor, "Order Date"), "Order Date")
         if paid := editor.descendants(title="paid", control_type="CheckBox"):
             combos = editor.descendants(control_type="ComboBox")
-            fields["Payment"] = read_value(right_of(paid[0], combos)).strip()
+            fields["Payment"] = self.read(right_of(paid[0], combos), "Payment").strip()
             fields["paid"] = "yes" if paid[0].get_toggle_state() == 1 else "no"
+            self.marks["paid"] = paid[0]
             # The date and the Value show only while paid is ticked.
             if fields["paid"] == "yes":
-                fields["at"] = read_value(field_after_label(editor, "at"))
-                fields["Value"] = read_value(find(editor, "Value", "Edit"))
+                fields["at"] = self.read(field_after_label(editor, "at"), "Paid at")
+                fields["Value"] = self.read(find(editor, "Value", "Edit"), "Paid value")
         return fields
 
     def search_addresses(self, company: str) -> list[dict[str, str]]:
@@ -274,7 +296,9 @@ class Screens:
             # UIA shows the text of an address tab only once it is selected; until then the
             # text box can still be the other tab's.
             wait_until(tab[0].is_selected, 2, f"the {name} tab")
-            shown[name] = wait_until(lambda: read_value(self.address_box(editor)), 2, name)
+            shown[name] = wait_until(
+                lambda: self.read(self.address_box(editor), "Address"), 2, name
+            )
         # Fakturama cannot save an Order or Invoice while its Delivery tab is selected: Save
         # fails with "Failed to persist contents of part".
         first = editor.descendants(title=ADDRESS_TABS[0], control_type="TabItem")
@@ -379,14 +403,17 @@ class Screens:
 
     def read_lines(self, title: str = NEW_ORDER) -> list[dict[str, str]]:
         """Every Items line of the Order or Invoice named title."""
-        return self.app.read_rows(items_pane(self.app.show(title)), ITEMS, "Pos.")
+        pane = items_pane(self.app.show(title))
+        self.marks["Items"] = pane
+        return self.app.read_rows(pane, ITEMS, "Pos.")
 
     def read_totals(self, title: str = NEW_ORDER) -> dict[str, str]:
         """The totals under the Items, and the shipping amount."""
         editor = self.app.show(title)
-        totals = {name: read_value(find(editor, name, "Edit")) for name in TOTALS}
+        totals = {name: self.read(find(editor, name, "Edit"), name) for name in TOTALS}
         shipping = find(editor, "Shipping", "ComboBox")
-        totals["Shipping"] = read_value(right_of(shipping, editor.descendants(control_type="Edit")))
+        amount = right_of(shipping, editor.descendants(control_type="Edit"))
+        totals["Shipping"] = self.read(amount, "Shipping")
         return totals
 
     def save(self, title: str) -> str:
