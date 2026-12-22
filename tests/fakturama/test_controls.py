@@ -4,7 +4,7 @@ import pytest
 
 from image_to_cash.errors import UIFailed
 from image_to_cash.fakturama.app import App
-from image_to_cash.fakturama.controls import escape_keys, find, right_of, wait_until
+from image_to_cash.fakturama.controls import escape_keys, find, right_of, slowness, wait_until
 
 
 class FakeParent:
@@ -81,6 +81,27 @@ def test_wait_until_returns_the_first_true_answer():
 def test_wait_until_stops_after_the_timeout():
     with pytest.raises(UIFailed, match="waiting for a dialog"):
         wait_until(lambda: None, timeout=0.3, what="a dialog")
+
+
+def test_a_slow_machine_setting_makes_every_wait_longer(monkeypatch):
+    monkeypatch.setenv("IMAGE_TO_CASH_SLOW", "2.5")
+
+    with pytest.raises(UIFailed, match="timed out after 0.5 s"):
+        wait_until(lambda: None, timeout=0.2, what="a dialog")
+
+
+def test_without_the_slow_setting_waits_keep_their_length(monkeypatch):
+    monkeypatch.delenv("IMAGE_TO_CASH_SLOW", raising=False)
+
+    assert slowness() == 1
+
+
+@pytest.mark.parametrize("value", ["fast", "0", "-1", "nan", "inf"])
+def test_a_slow_setting_that_is_not_a_positive_number_stops(monkeypatch, value):
+    monkeypatch.setenv("IMAGE_TO_CASH_SLOW", value)
+
+    with pytest.raises(UIFailed, match="IMAGE_TO_CASH_SLOW must be a number above 0"):
+        wait_until(lambda: True, timeout=1, what="a dialog")
 
 
 class Box:
