@@ -1,4 +1,5 @@
 import time
+from collections import Counter
 from pathlib import Path
 
 import win32api
@@ -24,6 +25,7 @@ US_ENGLISH = "00000409"
 WM_INPUTLANGCHANGEREQUEST = 0x0050
 RELEASE_MODIFIERS = "{VK_SHIFT up}{VK_CONTROL up}{VK_MENU up}"
 EMPTY_RECHECK = 1.5
+SAVE_BUTTON = "Save the current contents"
 
 
 def connect() -> "App":
@@ -247,6 +249,89 @@ class App:
             if text == rows[-1]:
                 return rows
             rows.append(text)
+
+    def edit_cell(
+        self,
+        pane: BaseWrapper,
+        row: int,
+        column: str,
+        text: str,
+        columns: tuple[str, ...],
+        click_column: str = "Pos.",
+    ) -> dict[str, str]:
+        """Type text into one grid cell, then copy the row again and return it for checking."""
+        grid = self.grid(pane)
+        point = grid.point(row, column)
+        self.click_at(point, double=True)
+
+        # The open cell's editor is the one control UIA shows inside the grid, with live bounds.
+        def editor() -> list[BaseWrapper]:
+            return [
+                edit
+                for edit in pane.descendants(control_type="Edit")
+                if (box := edit.rectangle()).left <= point[0] <= box.right
+                and box.top <= point[1] <= box.bottom
+            ]
+
+        wait_until(editor, 2, f"the {column!r} cell editor")
+        self.keys("^a" + (escape_keys(text) or "{DEL}") + "{ENTER}")
+        self.click_at(grid.point(row, click_column))
+        return parse_row(self.copy_row(), columns)
+
+    def errors(self) -> str:
+        """The text of Fakturama's Error view; "" while Fakturama has not opened it."""
+        main = self.main()
+        if not main.descendants(title="Error", control_type="TabItem"):
+            return ""
+        return read_value(find(find(main, "Error", "Tab"), None, "Edit"))
+
+    def save(self, title: str) -> str:
+        """Save the editor named title and return its new tab title, e.g. PO000009.
+
+        A save counts only when both signs show: the tab loses its * and takes the document
+        number, and Save turns disabled. Save is never pressed twice.
+        """
+        main = self.main()
+        tabs = [
+            tab
+            for tab in main.descendants(control_type="TabItem")
+            if tab.window_text().lstrip("*") == title
+        ]
+        if len(tabs) != 1:
+            raise UIFailed(f"{len(tabs)} tabs named {title!r} are open")
+        errors = self.error_text()
+        self.front()
+        # Once, Save did nothing until the editor's tab had been clicked.
+        self.click(tabs[0])
+        before = self.tabs()
+        find(main, SAVE_BUTTON, "Button").invoke()
+
+        def saved() -> str | None:
+            now = self.tabs()
+            # Counted, so a new title that another open tab already has still shows up.
+            new = [tab for tab in Counter(now) - Counter(before) if not tab.startswith("*")]
+            done = len(new) == 1 and f"*{title}" not in now
+            return (
+                new[0]
+                if done and not find(self.main(), SAVE_BUTTON, "Button").is_enabled()
+                else None
+            )
+
+        try:
+            return wait_until(saved, 10, f"{title!r} to save")
+        except UIFailed:
+            # Pressing Save again could save twice; the Error view says why it failed.
+            new_errors = self.error_text().removeprefix(errors).strip()
+            raise UIFailed(
+                f"no sign that {title!r} saved; Error view: {new_errors or 'nothing new'}"
+            ) from None
+
+    def error_text(self) -> str:
+        """errors() for a report: an unreadable Error view must not hide the real failure."""
+        try:
+            return self.errors()
+        except UIFailed as error:
+            return f"(Error view unreadable: {error})"
 
     def screenshot(self, path: Path) -> None:
         # all_screens: a second monitor can sit at negative coordinates.
