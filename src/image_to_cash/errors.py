@@ -1,0 +1,19 @@
+class RunStopped(Exception):
+    exit_code = 1
+
+    def __init__(self, step: str, reason: str) -> None:
+        super().__init__(f"[{step}] {reason}")
+        self.step = step
+        self.reason = reason
+
+
+class ManualReview(RunStopped):
+    """A person must decide, e.g. two Debtors match."""
+
+    exit_code = 2
+
+
+class StepFailed(RunStopped):
+    """A step could not be done or verified, e.g. Save showed no sign of success."""
+
+    exit_code = 1
