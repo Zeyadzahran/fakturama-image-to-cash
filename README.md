@@ -23,7 +23,7 @@ The bot took these two screenshots itself during the clean run. Below each edito
 
 ## Evidence
 
-Six runs on the same new workspace, recorded on 2026-12-23. Each folder has `report.md`, `run.log`, the extraction, and a boxed screenshot of every step.
+Six runs on the same new workspace, recorded on 2026-12-23. Each folder has `report.md`, `run.log` and the extraction. Runs that reach Fakturama also have a boxed screenshot of every step.
 
 | Run | What happened | Exit code | Time |
 | --- | --- | --- | --- |
