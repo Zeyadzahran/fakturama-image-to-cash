@@ -210,8 +210,9 @@ class FakeScreens:
     def read_totals(self, title):
         return dict(self.totals)
 
-    def find_documents(self, reference):
+    def find_documents(self, reference, show="Orders"):
         self.calls.append(f"find_documents {reference}")
+        self.shown = show
         return {
             node: [
                 document_row(number, reference) | self.rows.get(number, {}) for number in numbers
@@ -673,22 +674,25 @@ def test_an_extra_line_fails(flow, stocked, order):
 
 
 def test_the_order_is_saved_once_and_listed(flow, screens):
-    flow.order_no = "PO000012"
+    flow.proposed_no = "PO000012"
 
     flow.save_order()
 
     assert screens.calls == ["save New Order", "find_documents WEB-2026-0714-A17"]
+    assert flow.order_no == "PO000012"
+    assert screens.shown == "Orders"
 
 
 def test_an_order_saved_under_another_number_fails(flow, screens):
-    flow.order_no = "PO000011"
+    flow.proposed_no = "PO000011"
 
     with pytest.raises(StepFailed, match="saved as PO000012, not PO000011"):
         flow.save_order()
+    assert flow.order_no is None
 
 
 def test_no_sign_of_a_save_fails_without_a_second_save(flow, screens):
-    flow.order_no = "PO000012"
+    flow.proposed_no = "PO000012"
     screens.save_fails = True
 
     with pytest.raises(StepFailed, match="no sign"):
@@ -706,7 +710,7 @@ def test_no_sign_of_a_save_fails_without_a_second_save(flow, screens):
     ],
 )
 def test_a_saved_order_listed_wrong_fails(flow, screens, documents, row, message):
-    flow.order_no = "PO000012"
+    flow.proposed_no = "PO000012"
     screens.documents |= documents
     screens.rows = {"PO000012": row}
 
@@ -958,3 +962,21 @@ def test_a_shipping_that_did_not_take_fails_the_totals(stocked, order, tmp_path)
 
     with pytest.raises(StepFailed, match="the totals show"):
         flow.lines()
+
+
+def test_a_run_stopped_before_save_order_has_no_order_number(flow, monkeypatch):
+    def stop():
+        raise ManualReview("Debtor", "2 exact matches")
+
+    monkeypatch.setattr(flow, "debtor", stop)
+
+    with pytest.raises(ManualReview):
+        flow.run()
+
+    assert flow.order_no is None
+
+
+def test_a_screenshot_name_keeps_only_safe_characters(flow, screens):
+    flow.screenshot("Product ABC/12 x")
+
+    assert screens.shots == ["01-product-abc-12-x.png"]

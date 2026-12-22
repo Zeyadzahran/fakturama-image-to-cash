@@ -87,12 +87,17 @@ class Screens:
         self.marks = {}
         self.app.screenshot(path, marks)
 
-    def find_documents(self, reference: str) -> dict[str, list[dict[str, str]]]:
-        """The Orders and the Invoices whose Cust.Ref. is exactly reference."""
+    def find_documents(
+        self, reference: str, show: str = "Orders"
+    ) -> dict[str, list[dict[str, str]]]:
+        """The Orders and the Invoices whose Cust.Ref. is exactly reference.
+
+        The list named show is read last, so it is the one on screen afterwards.
+        """
         app = self.app
         view = self.open_view("Documents")
         found = {}
-        for node in ("Orders", "Invoices"):
+        for node in sorted(("Orders", "Invoices"), key=lambda node: node == show):
             app.click(find(view, node, "TreeItem"))
             # The search stays when another list is picked, so it is typed for each list.
             app.set_text(find(view, None, "Edit"), reference, commit="")

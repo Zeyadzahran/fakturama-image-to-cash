@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -82,3 +83,24 @@ def test_every_run_writes_a_report(tmp_path, image, monkeypatch):
     assert report["exit_code"] == 2
     assert report["step"] == "Debtor"
     assert "# Stopped for review (exit code 2)" in (run_dir / "report.md").read_text("utf-8")
+
+
+def test_a_run_stopped_in_the_flow_reports_the_order_and_what_the_flow_had(
+    tmp_path, image, order, monkeypatch
+):
+    def fake_run(image, run_dir, replay, state):
+        state["order"] = order
+        state["flow"] = SimpleNamespace(
+            order_no="PO000012", invoice_no=None, warnings=["Fakturama dropped the e-mail"]
+        )
+        raise StepFailed("Invoice", "the paid box did not stay checked")
+
+    monkeypatch.setattr(cli, "run", fake_run)
+    code = cli.main([str(image), "--runs", str(tmp_path / "runs")])
+
+    (run_dir,) = (tmp_path / "runs").iterdir()
+    report = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
+    assert code == 1
+    assert (report["order_no"], report["invoice_no"]) == ("PO000012", None)
+    assert report["warnings"] == ["Fakturama dropped the e-mail"]
+    assert report["order"]["reference"] == "WEB-2026-0714-A17"

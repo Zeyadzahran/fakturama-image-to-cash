@@ -1,4 +1,5 @@
 import logging
+import re
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -85,7 +86,8 @@ class Flow:
         self.run_dir = run_dir
         self.warnings: list[str] = []
         self.shots = 0
-        self.order_no: str | None = None
+        self.order_no: str | None = None  # once saved, or found in Documents
+        self.proposed_no: str | None = None  # the number a New Order shows before Save
         self.invoice_no: str | None = None
 
     @contextmanager
@@ -113,7 +115,9 @@ class Flow:
 
     def screenshot(self, name: str) -> None:
         self.shots += 1
-        path = self.run_dir / f"{self.shots:02d}-{name.lower().replace(' ', '-')}.png"
+        # A SKU may hold characters a file name cannot, like "/".
+        slug = re.sub(r"[^a-z0-9.]+", "-", name.lower())
+        path = self.run_dir / f"{self.shots:02d}-{slug}.png"
         try:
             self.run_dir.mkdir(parents=True, exist_ok=True)
             self.screens.screenshot(path)
@@ -129,7 +133,7 @@ class Flow:
         """
         existing = self.check_documents()
         if existing is Existing.FRESH:
-            self.order_no = self.order_header()
+            self.proposed_no = self.order_header()
             self.debtor()
             self.lines()
             self.save_order()
@@ -272,8 +276,9 @@ class Flow:
             # No sign of a save stops the run: a second Save could make a second Order, and a
             # rerun finds in Documents what happened.
             number = self.screens.save(NEW_ORDER)
-            if number != self.order_no:
-                raise StepFailed("Save Order", f"saved as {number}, not {self.order_no}")
+            if number != self.proposed_no:
+                raise StepFailed("Save Order", f"saved as {number}, not {self.proposed_no}")
+            self.order_no = number
             self.check_listed("Save Order", StepFailed)
 
     def invoice(self) -> None:
@@ -342,7 +347,9 @@ class Flow:
         """Documents lists the run's Order, and its Invoice once there is one, for the
         reference: each once, with the image's total, and the Order with the image's date."""
         order = self.order
-        found = self.screens.find_documents(order.reference)
+        # The newest document's list stays on screen for the step's screenshot.
+        show = "Invoices" if self.invoice_no else "Orders"
+        found = self.screens.find_documents(order.reference, show)
         listed = {node: [row["Document"] for row in rows] for node, rows in found.items()}
         expected = {
             "Orders": [self.order_no],
