@@ -5,9 +5,17 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from image_to_cash.errors import DuplicateContact, ManualReview, RunStopped, StepFailed, UIFailed
+from image_to_cash.errors import (
+    DuplicateContact,
+    FollowUpExists,
+    ManualReview,
+    RunStopped,
+    StepFailed,
+    UIFailed,
+)
 from image_to_cash.fakturama.formats import (
     MAIN_ADDRESS,
+    NEW_INVOICE,
     NEW_ORDER,
     ROLES,
     SECOND_ADDRESS,
@@ -116,7 +124,7 @@ class Flow:
                 "Cust.Ref.": self.order.reference,
                 **HEADER_MODES,
             }
-            header = self.screens.read_order_header()
+            header = self.screens.read_document(NEW_ORDER)
             if wrong := {
                 field: shown for field, shown in header.items() if shown != expected[field]
             }:
@@ -147,7 +155,7 @@ class Flow:
                     raise StepFailed("Debtor", "the saved Debtor is not in the address selector")
             self.screens.pick_address(index, rows[index])
             # On a Debtor the bot just made, a difference is its own failure, not a near match.
-            self.check_order_addresses(StepFailed if created else ManualReview)
+            self.check_addresses(NEW_ORDER, "Debtor", StepFailed if created else ManualReview)
 
     def create_debtor(self) -> None:
         """Save the image's customer as a Debtor, creating its payment method first if missing."""
@@ -201,6 +209,63 @@ class Flow:
             if number != self.order_no:
                 raise StepFailed("Save Order", f"saved as {number}, not {self.order_no}")
             self.check_listed("Save Order", StepFailed)
+
+    def invoice(self) -> None:
+        """Make the Invoice from the saved Order, check what it copied, pay it, save it once."""
+        order = self.order
+        with self.step("Invoice"):
+            try:
+                self.screens.create_invoice(self.order_no)
+            except FollowUpExists as warning:
+                raise ManualReview("Invoice", f"Fakturama warns: {warning}") from warning
+            self.check_document(NEW_INVOICE, "Invoice", StepFailed)
+            shown = self.screens.read_document(NEW_INVOICE)
+            # The Invoice takes the Debtor's payment method; a reused Debtor may have another.
+            if shown["Payment"] != order.payment_method:
+                raise ManualReview(
+                    "Invoice",
+                    f"the Debtor pays by {shown['Payment']!r}, the image by "
+                    f"{order.payment_method!r}",
+                )
+            if order.paid:
+                self.screens.set_paid(NEW_INVOICE, order.payment_date, order.gross_total)
+            self.check_paid(NEW_INVOICE, "Invoice", StepFailed)
+            self.invoice_no = self.screens.save(NEW_INVOICE)
+            # Read back after Save too: a field Fakturama rejects is empty only then.
+            self.check_paid(self.invoice_no, "Invoice", StepFailed)
+            self.check_listed("Invoice", StepFailed)
+
+    def check_document(self, title: str, step: str, stop: type[RunStopped]) -> None:
+        """The Order or Invoice named title shows the image: header, addresses, lines, totals."""
+        order = self.order
+        shown = self.screens.read_document(title)
+        # An Invoice's own Date is today; it keeps the Order's date as Order Date.
+        date_field = "Order Date" if "Order Date" in shown else "Date"
+        expected = {
+            "Cust.Ref.": order.reference,
+            date_field: fakturama_date(order.order_date),
+            **HEADER_MODES,
+        }
+        if wrong := {field: shown[field] for field in expected if shown[field] != expected[field]}:
+            raise stop(step, f"{title} shows {wrong}, expected {expected}")
+        self.check_addresses(title, step, stop)
+        self.check_items(title, step, stop)
+
+    def check_paid(self, title: str, step: str, stop: type[RunStopped]) -> None:
+        """The Invoice is paid on the image's date with its whole total, or left unpaid."""
+        order = self.order
+        expected = {"paid": "no"}
+        if order.paid:
+            expected = {
+                "paid": "yes",
+                "at": fakturama_date(order.payment_date),
+                "Value": fakturama_money(order.gross_total),
+            }
+        shown = self.screens.read_document(title)
+        if wrong := {
+            field: shown.get(field) for field in expected if shown.get(field) != expected[field]
+        }:
+            raise stop(step, f"{title} shows {wrong}, expected {expected}")
 
     def check_listed(self, step: str, stop: type[RunStopped]) -> None:
         """Documents lists the run's Order, and its Invoice once there is one, for the
@@ -302,18 +367,18 @@ class Flow:
                 )
         return vat["Description"]
 
-    def check_order_addresses(self, stop: type[RunStopped]) -> None:
-        """Both address tabs of the Order must show the image's addresses."""
+    def check_addresses(self, title: str, step: str, stop: type[RunStopped]) -> None:
+        """Both address tabs of the Order or Invoice named title show the image's addresses."""
         order = self.order
         person = f"{order.first_name} {order.last_name}"
-        shown = self.screens.order_addresses()
+        shown = self.screens.order_addresses(title)
         expected = {"Invoice addr.": order.billing, "Delivery addr.": order.delivery}
         if wrong := {
             tab: shown[tab]
             for tab, address in expected.items()
             if not address_matches(shown[tab], order.company, person, address)
         }:
-            raise stop("Debtor", f"the Order's addresses differ from the image: {wrong}")
+            raise stop(step, f"the {title} addresses differ from the image: {wrong}")
 
 
 def line_differences(line: dict[str, str], item: Item) -> dict[str, object]:

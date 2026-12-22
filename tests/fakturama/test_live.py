@@ -172,7 +172,7 @@ def test_fill_the_order_header(app, order):
     number = screens.new_order()
     try:
         screens.fill_order_header(order.order_date, order.reference)
-        header = screens.read_order_header()
+        header = screens.read_document("New Order")
     finally:
         discard(app)
 

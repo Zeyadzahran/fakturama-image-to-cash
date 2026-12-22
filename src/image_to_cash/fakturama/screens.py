@@ -5,7 +5,7 @@ from pathlib import Path
 from pywinauto import Desktop
 from pywinauto.base_wrapper import BaseWrapper
 
-from image_to_cash.errors import DuplicateContact, UIFailed
+from image_to_cash.errors import DuplicateContact, FollowUpExists, UIFailed
 from image_to_cash.fakturama import clipboard
 from image_to_cash.fakturama.app import App
 from image_to_cash.fakturama.controls import (
@@ -19,6 +19,7 @@ from image_to_cash.fakturama.controls import (
 )
 from image_to_cash.fakturama.formats import (
     MAIN_ADDRESS,
+    NEW_INVOICE,
     NEW_ORDER,
     ROLES,
     SECOND_ADDRESS,
@@ -182,15 +183,27 @@ class Screens:
         app.set_text(find(editor, "Cust.Ref.", "Edit"), reference)
         app.select(field_after_label(editor, "Date", "ComboBox"), "Net")
 
-    def read_order_header(self) -> dict[str, str]:
-        editor = self.app.editor(NEW_ORDER)
-        return {
+    def read_document(self, title: str) -> dict[str, str]:
+        """The header of the Order or Invoice named title, and an Invoice's payment fields."""
+        editor = self.app.show(title)
+        fields = {
             "No.": read_value(field_after_label(editor, "No.")),
             "Date": read_value(field_after_label(editor, "Date")),
             "Cust.Ref.": read_value(find(editor, "Cust.Ref.", "Edit")),
             "Price mode": read_value(field_after_label(editor, "Date", "ComboBox")).strip(),
             "VAT": read_value(find(editor, "VAT", "ComboBox")).strip(),
         }
+        if editor.descendants(title="Order Date", control_type="Text"):
+            fields["Order Date"] = read_value(field_after_label(editor, "Order Date"))
+        if paid := editor.descendants(title="paid", control_type="CheckBox"):
+            combos = editor.descendants(control_type="ComboBox")
+            fields["Payment"] = read_value(right_of(paid[0], combos)).strip()
+            fields["paid"] = "yes" if paid[0].get_toggle_state() == 1 else "no"
+            # The date and the Value show only while paid is ticked.
+            if fields["paid"] == "yes":
+                fields["at"] = read_value(field_after_label(editor, "at"))
+                fields["Value"] = read_value(find(editor, "Value", "Edit"))
+        return fields
 
     def search_addresses(self, company: str) -> list[dict[str, str]]:
         """Open the Order's address selector, search for company, and read every row."""
@@ -231,10 +244,10 @@ class Screens:
             raise UIFailed(f"{len(found)} address selectors are open")
         return found[0]
 
-    def order_addresses(self) -> dict[str, str]:
-        """The text of the Order's Invoice and Delivery address tabs; "" for a missing tab."""
+    def order_addresses(self, title: str = NEW_ORDER) -> dict[str, str]:
+        """The text of an Order's or Invoice's address tabs; "" for a missing tab."""
         app = self.app
-        editor = app.show(NEW_ORDER)
+        editor = app.show(title)
         shown = {}
         for name in ADDRESS_TABS:
             if not (tab := editor.descendants(title=name, control_type="TabItem")):
@@ -302,6 +315,44 @@ class Screens:
         if item.discount_pct:
             row = app.edit_cell(pane, index, "Discount", f"{item.discount_pct}", ITEMS)
         return row
+
+    def create_invoice(self, order_no: str) -> None:
+        """Open a New Invoice as a follow-up of the saved Order, so the two stay linked."""
+        app = self.app
+        editor = app.show(order_no)
+        before = {dialog.handle for dialog in app.dialogs()}
+        find(find(editor, "Create a follow-up document", "Group"), "Invoice", "Button").invoke()
+
+        def opened() -> list[BaseWrapper] | bool:
+            new = [d for d in app.dialogs() if d.handle not in before]
+            return new or f"*{NEW_INVOICE}" in app.tabs()
+
+        if isinstance(new := wait_until(opened, 10, "the New Invoice"), list):
+            texts = [text.window_text() for text in new[0].descendants(control_type="Text")]
+            if new[0].window_text() == "Warning":
+                # "There's already a follow-up of this document (INV...)": No makes nothing.
+                find(new[0], "No", "Button").invoke()
+                raise FollowUpExists(" ".join(texts))
+            raise UIFailed(f"{new[0].window_text()!r} opened: {texts}")
+        app.editor(NEW_INVOICE)
+
+    def set_paid(self, title: str, day: date, value: Decimal) -> None:
+        """Tick paid on the Invoice, and set the payment date and the paid amount."""
+        app = self.app
+        box = find(app.show(title), "paid", "CheckBox")
+        if box.get_toggle_state() != 1:
+            box.toggle()
+        editor = wait_until(
+            lambda: (
+                app.editor(title).descendants(title="Value", control_type="Edit")
+                and app.editor(title)
+            ),
+            3,
+            "the paid fields",
+        )
+        app.set_text(field_after_label(editor, "at"), fakturama_date(day), paste=True)
+        # Ticking paid fills Value with the total; it is typed anyway and read back.
+        app.set_text(find(editor, "Value", "Edit"), f"{value}", fakturama_money(value))
 
     def read_lines(self, title: str = NEW_ORDER) -> list[dict[str, str]]:
         """Every Items line of the Order or Invoice named title."""

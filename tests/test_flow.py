@@ -2,7 +2,13 @@ from decimal import Decimal
 
 import pytest
 
-from image_to_cash.errors import DuplicateContact, ManualReview, StepFailed, UIFailed
+from image_to_cash.errors import (
+    DuplicateContact,
+    FollowUpExists,
+    ManualReview,
+    StepFailed,
+    UIFailed,
+)
 from image_to_cash.flow import EMAIL, Existing, Flow, debtor_fields
 
 NORTHSTAR = {
@@ -43,6 +49,19 @@ TOTALS = {
     "Shipping": "€0.00",
     "VAT": "€108.30",
     "Total": "€678.30",
+}
+
+
+# A New Invoice that copied the sample Order faithfully, before paid is ticked.
+INVOICE = {
+    "No.": "INV000007",
+    "Date": "Dec 22, 2026",
+    "Cust.Ref.": "WEB-2026-0714-A17",
+    "Order Date": "Jul 14, 2026",
+    "Price mode": "Net",
+    "VAT": "With VAT",
+    "Payment": "Bank Transfer",
+    "paid": "no",
 }
 
 
@@ -90,6 +109,10 @@ class FakeScreens:
         self.line_changes = {}  # a line's index: what set_line shows other than the image
         self.totals = {}
         self.rows = {}  # a document's number: what its Documents row shows other than usual
+        self.editors = {}  # an open Order or Invoice editor's title: its header and payment
+        self.invoice = {}  # what a New Invoice shows other than a faithful copy
+        self.follow_up_exists = False
+        self.after_save = {}  # what a saved Invoice shows other than before Save
         self.save_fails = False
 
     def screenshot(self, path):
@@ -108,8 +131,8 @@ class FakeScreens:
         self.header |= {"Date": f"{order_date:%b} {order_date.day}, {order_date.year}"}
         self.header |= {"Cust.Ref.": reference, "Price mode": "Net"}
 
-    def read_order_header(self):
-        return dict(self.header)
+    def read_document(self, title):
+        return dict(self.header if title == "New Order" else self.editors[title])
 
     def search_addresses(self, company):
         self.calls.append(f"search_addresses {company}")
@@ -118,8 +141,8 @@ class FakeScreens:
     def pick_address(self, index, row):
         self.calls.append(f"pick_address {index} {row['No.']}")
 
-    def order_addresses(self):
-        self.calls.append("order_addresses")
+    def order_addresses(self, title):
+        self.calls.append(f"order_addresses {title}")
         return self.addresses
 
     def cancel_selector(self):
@@ -194,6 +217,17 @@ class FakeScreens:
             for node, numbers in self.documents.items()
         }
 
+    def create_invoice(self, order_no):
+        self.calls.append(f"create_invoice {order_no}")
+        if self.follow_up_exists:
+            raise FollowUpExists("There's already a follow-up of this document (INV000004).")
+        self.editors["New Invoice"] = INVOICE | self.invoice
+
+    def set_paid(self, title, day, value):
+        self.calls.append(f"set_paid {title} {day} {value}")
+        self.editors[title] |= {"paid": "yes", "at": f"{day:%b} {day.day}, {day.year}"}
+        self.editors[title] |= {"Value": f"€{value:,.2f}"}
+
     def save(self, title):
         self.calls.append(f"save {title}")
         if self.save_fails:
@@ -203,6 +237,8 @@ class FakeScreens:
             "New Invoice": ("Invoices", "INV000007"),
         }[title]
         self.documents[node].append(number)
+        if title in self.editors:
+            self.editors[number] = self.editors.pop(title) | self.after_save
         return number
 
 
@@ -320,7 +356,7 @@ def test_one_exact_debtor_is_selected_and_its_addresses_checked(flow, screens):
     assert screens.calls == [
         "search_addresses Northstar Office GmbH",
         "pick_address 1 CUST000001",
-        "order_addresses",
+        "order_addresses New Order",
     ]
 
 
@@ -359,7 +395,7 @@ def test_a_missing_debtor_is_created_saved_once_and_selected_again(flow, creatin
         "close_editor Northstar Office GmbH",
         "search_addresses Northstar Office GmbH",
         "pick_address 1 CUST000001",
-        "order_addresses",
+        "order_addresses New Order",
     ]
 
 
@@ -655,3 +691,73 @@ def test_a_saved_order_listed_wrong_fails(flow, screens, documents, row, message
 
     with pytest.raises(StepFailed, match=message):
         flow.save_order()
+
+
+@pytest.fixture
+def ordered(screens, order):
+    """The run's Order is saved and listed with its lines; no Invoice yet."""
+    screens.documents["Orders"].append("PO000012")
+    screens.lines = [copied_line(item) for item in order.items]
+    screens.totals = dict(TOTALS)
+    return screens
+
+
+def invoice_flow(flow):
+    flow.order_no = "PO000012"
+    return flow
+
+
+def test_the_invoice_is_checked_paid_and_saved_once(flow, ordered):
+    invoice_flow(flow).invoice()
+
+    assert ordered.calls == [
+        "create_invoice PO000012",
+        "order_addresses New Invoice",
+        "set_paid New Invoice 2026-07-18 678.30",
+        "save New Invoice",
+        "find_documents WEB-2026-0714-A17",
+    ]
+    assert flow.invoice_no == "INV000007"
+    assert ordered.editors["INV000007"]["Value"] == "€678.30"
+
+
+def test_an_unpaid_order_leaves_paid_clear(flow, ordered, order):
+    flow.order = order.model_copy(update={"paid_status": "UNPAID", "payment_date": None})
+
+    invoice_flow(flow).invoice()
+
+    assert "set_paid" not in " ".join(ordered.calls)
+    assert ordered.editors["INV000007"]["paid"] == "no"
+
+
+def test_an_existing_follow_up_stops_for_review(flow, ordered):
+    ordered.follow_up_exists = True
+
+    with pytest.raises(ManualReview, match="already a follow-up"):
+        invoice_flow(flow).invoice()
+
+
+def test_another_payment_method_on_the_invoice_stops_for_review(flow, ordered):
+    ordered.invoice = {"Payment": "Pay Cash"}
+
+    with pytest.raises(ManualReview, match="the Debtor pays by 'Pay Cash'"):
+        invoice_flow(flow).invoice()
+    assert "save New Invoice" not in ordered.calls
+
+
+@pytest.mark.parametrize(
+    "change", [{"Cust.Ref.": ""}, {"Order Date": "Dec 22, 2026"}, {"Price mode": "---"}]
+)
+def test_an_invoice_that_copied_wrong_fails_before_save(flow, ordered, change):
+    ordered.invoice = change
+
+    with pytest.raises(StepFailed, match=r"\[Invoice\] New Invoice shows"):
+        invoice_flow(flow).invoice()
+    assert "save New Invoice" not in ordered.calls
+
+
+def test_a_payment_lost_on_save_fails(flow, ordered):
+    ordered.after_save = {"Value": "€0.00"}
+
+    with pytest.raises(StepFailed, match="INV000007 shows {'Value': '€0.00'}"):
+        invoice_flow(flow).invoice()
