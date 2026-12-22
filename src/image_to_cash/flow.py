@@ -144,7 +144,8 @@ class Flow:
                 # Changed by hand, or another order with the same reference: a person decides.
                 self.check_document(self.order_no, "Order check", ManualReview)
                 self.screenshot(f"Order {self.order_no}")
-                self.check_listed("Order check", ManualReview)
+                # Nothing was saved since the Documents check, so its rows still hold.
+                self.check_listed("Order check", ManualReview, self.found)
         if existing is not Existing.DONE:
             self.invoice()
             return Result("done", self.order_no, self.invoice_no, self.warnings)
@@ -155,14 +156,14 @@ class Flow:
                 if node == "Invoices":
                     self.check_paid(number, "Done check", ManualReview)
                 self.screenshot(f"{node[:-1]} {number}")
-            self.check_listed("Done check", ManualReview)
+            self.check_listed("Done check", ManualReview, self.found)
         return Result("already done", self.order_no, self.invoice_no, self.warnings)
 
     def check_documents(self) -> Existing:
         """Search Documents for the reference, so a rerun never makes a second Order."""
         reference = self.order.reference
         with self.step("Documents check"):
-            found = self.screens.find_documents(reference)
+            self.found = found = self.screens.find_documents(reference)
             orders = [row["Document"] for row in found["Orders"]]
             invoices = [row["Document"] for row in found["Invoices"]]
             if len(orders) > 1 or len(invoices) > 1 or (invoices and not orders):
@@ -374,13 +375,22 @@ class Flow:
         }:
             raise stop(step, f"{title} shows {wrong}, expected {expected}")
 
-    def check_listed(self, step: str, stop: type[RunStopped]) -> None:
+    def check_listed(
+        self,
+        step: str,
+        stop: type[RunStopped],
+        found: dict[str, list[dict[str, str]]] | None = None,
+    ) -> None:
         """Documents lists the run's Order, and its Invoice once there is one, for the
-        reference: each once, with the image's total, and the Order with the image's date."""
+        reference: each once, with the image's total, and the Order with the image's date.
+
+        found is the rows of an earlier search; without it Documents is searched again.
+        """
         order = self.order
-        # The newest document's list stays on screen for the step's screenshot.
-        show = "Invoices" if self.invoice_no else "Orders"
-        found = self.screens.find_documents(order.reference, show)
+        if found is None:
+            # The newest document's list stays on screen for the step's screenshot.
+            show = "Invoices" if self.invoice_no else "Orders"
+            found = self.screens.find_documents(order.reference, show)
         listed = {node: [row["Document"] for row in rows] for node, rows in found.items()}
         expected = {
             "Orders": [self.order_no],

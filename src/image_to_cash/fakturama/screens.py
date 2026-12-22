@@ -159,9 +159,10 @@ class Screens:
         if len(found := [i for i, row in enumerate(rows) if row["Document"] == number]) != 1:
             raise UIFailed(f"{node} lists {len(found)} rows for {number}")
         # Reading the rows moved the selection to the last one.
-        app.click_at(app.grid(pane).point(0, "Document"))
+        grid = app.grid(pane)
+        app.click_at(grid.point(0, "Document"))
         app.keys("^{HOME}")
-        app.click_at(app.grid(pane).point(found[0], "Document"), double=True)
+        app.click_at(grid.point(found[0], "Document"), double=True)
         app.editor(number, timeout=10)
         app.set_text(find(self.open_view("Documents"), None, "Edit"), "", commit="")
 

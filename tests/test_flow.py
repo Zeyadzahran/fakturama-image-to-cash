@@ -968,6 +968,8 @@ def test_a_rerun_after_both_documents_saves_nothing(flow, screens, order):
 
     assert result == Result("already done", "PO000012", "INV000007", [])
     assert not [call for call in screens.calls if call.startswith(("save", "create", "new"))]
+    # Nothing was saved, so the first search's rows are checked instead of a second search.
+    assert len([call for call in screens.calls if call.startswith("find_documents")]) == 1
 
 
 def test_a_done_order_with_an_unpaid_invoice_stops_for_review(flow, screens, order):
