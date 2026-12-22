@@ -45,6 +45,14 @@ Six runs on the same new workspace, recorded on 2026-12-23. Each folder has `rep
 
 A run that stops can be run again. It resumes from what Fakturama holds, and never makes a second Order.
 
+## Why it is built this way
+
+1. **A stop is cheap, a wrong record is not.** A misread SKU or a second Order looks fine in Fakturama, and someone has to find it later. A stopped run only has to be run again. So when the bot is unsure, it stops and says why.
+2. **Two readers, not one.** Gemini understands the layout, but can change a character. RapidOCR does not understand the layout, but does not invent text. A value is used only when both agree.
+3. **"Found" is believed at once, "not found" only once proven.** A missing record makes the bot create one, so a list must stay empty for 10 seconds, and two reads must agree, before the bot believes it.
+4. **Fakturama is the only record.** The bot keeps no state file. A rerun asks Fakturama what exists for the reference and goes on from there, so it also sees changes made by hand.
+5. **Nothing counts until it is read back.** Every typed value, saved document and list row is read again from the screen. Save is pressed once, and counts only when two signs show.
+
 ## Setup
 
 You need Windows 10 or 11.
