@@ -17,10 +17,6 @@ def cents(value: Decimal) -> Decimal:
     return value.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
-def gross_price(unit_net: Decimal, vat_pct: Decimal) -> Decimal:
-    return cents(unit_net * (1 + vat_pct / 100))
-
-
 def check(order: Order) -> None:
     """Stop before Fakturama opens if the extracted numbers do not add up."""
     # The currency is checked against the workspace's once Fakturama shows it (flow).

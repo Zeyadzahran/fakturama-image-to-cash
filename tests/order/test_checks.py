@@ -3,7 +3,7 @@ from decimal import Decimal
 import pytest
 
 from image_to_cash.errors import ManualReview
-from image_to_cash.order.checks import check, gross_price
+from image_to_cash.order.checks import check
 from image_to_cash.order.model import Item
 
 
@@ -91,14 +91,6 @@ def test_unpaid_order_needs_no_payment_date(order):
     order.payment_date = None
 
     check(order)
-
-
-@pytest.mark.parametrize(
-    ("unit_net", "vat_pct", "gross"),
-    [("250.00", "19", "297.50"), ("40.00", "19", "47.60"), ("0.50", "5", "0.53")],
-)
-def test_gross_price_rounds_half_up_to_cents(unit_net, vat_pct, gross):
-    assert gross_price(Decimal(unit_net), Decimal(vat_pct)) == Decimal(gross)
 
 
 def with_discount_and_shipping(order):
