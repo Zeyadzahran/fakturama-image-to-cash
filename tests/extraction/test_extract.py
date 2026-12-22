@@ -1,3 +1,4 @@
+import threading
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,24 @@ def test_replay_gives_the_sample_order_and_saves_both_files(order, tmp_path):
 
     # A run's own extraction.json can be replayed.
     assert extract(SAMPLE, tmp_path / "again", replay=tmp_path / "extraction.json") == order
+
+
+def test_ocr_reads_the_image_while_gemini_does(monkeypatch, raw, tmp_path):
+    ocr_started = threading.Event()
+
+    def ocr(image):
+        ocr_started.set()
+        return OCR
+
+    def gemini(image):
+        # Sequential steps would make this wait in vain.
+        assert ocr_started.wait(timeout=5)
+        return raw
+
+    monkeypatch.setattr("image_to_cash.extraction.extract.ocr_lines", ocr)
+    monkeypatch.setattr("image_to_cash.extraction.extract.read_image", gemini)
+
+    assert extract(SAMPLE, tmp_path).reference == "WEB-2026-0714-A17"
 
 
 def test_bad_replay_file_fails_the_step(tmp_path):

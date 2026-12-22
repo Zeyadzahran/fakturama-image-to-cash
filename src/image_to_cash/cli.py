@@ -44,10 +44,16 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def run(image: Path, run_dir: Path, replay: Path | None, state: dict) -> Result:
-    """Read the image, then run the flow on the Fakturama that is open.
+    """Check the Fakturama that is open, read the image, then run the flow.
 
+    Fakturama is checked first, so a run that cannot go on stops before the Gemini call.
     state keeps the order and the flow, so a stopped run's report still has them.
     """
+    try:
+        app = connect()
+        app.preflight()
+    except UIFailed as error:
+        raise StepFailed(PREFLIGHT, str(error)) from error
     order = state["order"] = extract(image, run_dir, replay)
     log.info(
         "Read %s: %s, %d lines, %s gross",
@@ -56,11 +62,6 @@ def run(image: Path, run_dir: Path, replay: Path | None, state: dict) -> Result:
         len(order.items),
         order.gross_total,
     )
-    try:
-        app = connect()
-        app.preflight()
-    except UIFailed as error:
-        raise StepFailed(PREFLIGHT, str(error)) from error
     flow = state["flow"] = Flow(Screens(app), order, run_dir)
     return flow.run()
 

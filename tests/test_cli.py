@@ -63,8 +63,8 @@ def test_a_missing_image_is_a_usage_error_with_exit_code_1(tmp_path, capsys):
     assert "is not a file" in capsys.readouterr().err
 
 
-def test_fakturama_not_ready_fails_the_preflight(tmp_path, image, monkeypatch, order):
-    monkeypatch.setattr(cli, "extract", lambda image, run_dir, replay: order)
+def test_fakturama_not_ready_fails_the_preflight_before_gemini(tmp_path, image, monkeypatch):
+    monkeypatch.setattr(cli, "extract", lambda image, run_dir, replay: pytest.fail("extracted"))
 
     def no_fakturama():
         raise UIFailed("Fakturama is not open")
