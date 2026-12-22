@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
 from pathlib import Path
@@ -60,6 +61,16 @@ class Existing(Enum):
     DONE = "the Order and its Invoice"
 
 
+@dataclass
+class Result:
+    """How a run ended without a stop: the documents, and what did not stop it."""
+
+    status: str  # "done", or "already done" when a rerun found both documents
+    order_no: str
+    invoice_no: str
+    warnings: list[str]
+
+
 class Flow:
     """The steps of one run and their decisions: reuse, create, or stop."""
 
@@ -93,6 +104,35 @@ class Flow:
         except Exception as error:
             # A lost screenshot must not hide the stop it was taken for.
             self.warnings.append(f"no screenshot of {name}: {error!r}")
+
+    def run(self) -> Result:
+        """The whole flow, from where Fakturama says the order stands.
+
+        Fakturama is the source of truth: an Order without its Invoice is checked and then
+        gets its Invoice, and an order with both is checked and left as it is.
+        """
+        existing = self.check_documents()
+        if existing is Existing.FRESH:
+            self.order_no = self.order_header()
+            self.debtor()
+            self.lines()
+            self.save_order()
+        elif existing is Existing.ORDER_ONLY:
+            with self.step("Order check"):
+                self.screens.open_document("Orders", self.order_no)
+                # Changed by hand, or another order with the same reference: a person decides.
+                self.check_document(self.order_no, "Order check", ManualReview)
+                self.check_listed("Order check", ManualReview)
+        if existing is not Existing.DONE:
+            self.invoice()
+            return Result("done", self.order_no, self.invoice_no, self.warnings)
+        with self.step("Done check"):
+            for node, number in (("Orders", self.order_no), ("Invoices", self.invoice_no)):
+                self.screens.open_document(node, number)
+                self.check_document(number, "Done check", ManualReview)
+            self.check_paid(self.invoice_no, "Done check", ManualReview)
+            self.check_listed("Done check", ManualReview)
+        return Result("already done", self.order_no, self.invoice_no, self.warnings)
 
     def check_documents(self) -> Existing:
         """Search Documents for the reference, so a rerun never makes a second Order."""

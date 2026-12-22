@@ -88,6 +88,23 @@ class Screens:
         app.set_text(find(view, None, "Edit"), "", commit="")
         return found
 
+    def open_document(self, node: str, number: str) -> None:
+        """Open the saved Order or Invoice number from its Documents list (Orders, Invoices)."""
+        app = self.app
+        view = self.open_view("Documents")
+        app.click(find(view, node, "TreeItem"))
+        app.set_text(find(view, None, "Edit"), number, commit="")
+        pane = grid_pane(view)
+        rows = app.read_rows(pane, DOCUMENTS, "Document")
+        if len(found := [i for i, row in enumerate(rows) if row["Document"] == number]) != 1:
+            raise UIFailed(f"{node} lists {len(found)} rows for {number}")
+        # Reading the rows moved the selection to the last one.
+        app.click_at(app.grid(pane).point(0, "Document"))
+        app.keys("^{HOME}")
+        app.click_at(app.grid(pane).point(found[0], "Document"), double=True)
+        app.editor(number, timeout=10)
+        app.set_text(find(self.open_view("Documents"), None, "Edit"), "", commit="")
+
     def open_view(self, name: str) -> BaseWrapper:
         """Show one of the lists under Data (Documents, VATs, Products) and return its view."""
         app = self.app

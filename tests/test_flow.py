@@ -9,7 +9,7 @@ from image_to_cash.errors import (
     StepFailed,
     UIFailed,
 )
-from image_to_cash.flow import EMAIL, Existing, Flow, debtor_fields
+from image_to_cash.flow import EMAIL, Existing, Flow, Result, debtor_fields
 
 NORTHSTAR = {
     "No.": "CUST000001",
@@ -113,6 +113,7 @@ class FakeScreens:
         self.invoice = {}  # what a New Invoice shows other than a faithful copy
         self.follow_up_exists = False
         self.after_save = {}  # what a saved Invoice shows other than before Save
+        self.crash_after_save = None  # a title whose Save works but is never confirmed
         self.save_fails = False
 
     def screenshot(self, path):
@@ -228,15 +229,26 @@ class FakeScreens:
         self.editors[title] |= {"paid": "yes", "at": f"{day:%b} {day.day}, {day.year}"}
         self.editors[title] |= {"Value": f"€{value:,.2f}"}
 
+    def open_document(self, node, number):
+        self.calls.append(f"open_document {node} {number}")
+
     def save(self, title):
         self.calls.append(f"save {title}")
         if self.save_fails:
             raise UIFailed(f"no sign that {title!r} saved")
+        if title == self.crash_after_save:
+            # Saved, but the run stops before it can see the save.
+            self.crash_after_save = None
+            self.documents["Orders"].append("PO000012")
+            self.editors["PO000012"] = dict(self.header)
+            raise UIFailed("Fakturama stopped answering")
         node, number = {
             "New Order": ("Orders", "PO000012"),
             "New Invoice": ("Invoices", "INV000007"),
         }[title]
         self.documents[node].append(number)
+        if title == "New Order":
+            self.editors[number] = dict(self.header)
         if title in self.editors:
             self.editors[number] = self.editors.pop(title) | self.after_save
         return number
@@ -761,3 +773,93 @@ def test_a_payment_lost_on_save_fails(flow, ordered):
 
     with pytest.raises(StepFailed, match="INV000007 shows {'Value': '€0.00'}"):
         invoice_flow(flow).invoice()
+
+
+def saved_order(screens, order):
+    """What Fakturama holds after an earlier run saved the Order."""
+    screens.documents["Orders"].append("PO000012")
+    screens.editors["PO000012"] = {
+        "No.": "PO000012",
+        "Date": "Jul 14, 2026",
+        "Cust.Ref.": order.reference,
+        "Price mode": "Net",
+        "VAT": "With VAT",
+    }
+    screens.lines = [copied_line(item) for item in order.items]
+    screens.totals = dict(TOTALS)
+
+
+def test_a_fresh_run_makes_the_order_and_its_paid_invoice(flow, stocked):
+    stocked.searches = [[NORTHSTAR]]
+
+    result = flow.run()
+
+    assert result == Result("done", "PO000012", "INV000007", [])
+    assert [call for call in stocked.calls if call.startswith(("save", "create"))] == [
+        "save New Order",
+        "create_invoice PO000012",
+        "save New Invoice",
+    ]
+
+
+def test_a_run_stopped_after_saving_the_order_resumes_at_the_invoice(
+    flow, stocked, order, tmp_path
+):
+    stocked.searches = [[NORTHSTAR]]
+    stocked.crash_after_save = "New Order"
+    with pytest.raises(StepFailed, match="Save Order"):
+        flow.run()
+    stocked.calls.clear()
+
+    result = Flow(stocked, order, tmp_path / "rerun").run()
+
+    assert result.status == "done"
+    assert stocked.documents == {"Orders": ["PO000012"], "Invoices": ["INV000007"]}
+    assert stocked.calls[:3] == [
+        "find_documents WEB-2026-0714-A17",
+        "open_document Orders PO000012",
+        "order_addresses PO000012",
+    ]
+    assert "new_order" not in stocked.calls
+
+
+def test_an_existing_order_that_differs_stops_for_review(flow, screens, order):
+    saved_order(screens, order)
+    screens.editors["PO000012"]["Price mode"] = "Gross"
+
+    with pytest.raises(ManualReview, match="Order check"):
+        flow.run()
+    assert "create_invoice PO000012" not in screens.calls
+
+
+def test_a_rerun_after_both_documents_saves_nothing(flow, screens, order):
+    saved_order(screens, order)
+    screens.documents["Invoices"].append("INV000007")
+    screens.editors["INV000007"] = INVOICE | {
+        "paid": "yes",
+        "at": "Jul 18, 2026",
+        "Value": "€678.30",
+    }
+
+    result = flow.run()
+
+    assert result == Result("already done", "PO000012", "INV000007", [])
+    assert not [call for call in screens.calls if call.startswith(("save", "create", "new"))]
+
+
+def test_a_done_order_with_an_unpaid_invoice_stops_for_review(flow, screens, order):
+    saved_order(screens, order)
+    screens.documents["Invoices"].append("INV000007")
+    screens.editors["INV000007"] = dict(INVOICE)
+
+    with pytest.raises(ManualReview, match=r"\[Done check\] INV000007 shows"):
+        flow.run()
+
+
+def test_an_existing_order_listed_with_another_state_stops_before_the_invoice(flow, screens, order):
+    saved_order(screens, order)
+    screens.rows["PO000012"] = {"State": "COMMAND_ORDER_DONE"}
+
+    with pytest.raises(ManualReview, match=r"\[Order check\] PO000012 has the state"):
+        flow.run()
+    assert "create_invoice PO000012" not in screens.calls

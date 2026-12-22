@@ -8,12 +8,12 @@ import win32api
 import win32con
 import win32gui
 
-from image_to_cash.errors import ManualReview, UIFailed
+from image_to_cash.errors import ManualReview, StepFailed, UIFailed
 from image_to_cash.fakturama.app import WM_INPUTLANGCHANGEREQUEST, connect, keyboard_language
 from image_to_cash.fakturama.controls import field_after_label, find, wait_until
 from image_to_cash.fakturama.grids import DOCUMENTS, ITEMS
 from image_to_cash.fakturama.screens import Screens, grid_pane
-from image_to_cash.flow import Flow
+from image_to_cash.flow import Flow, Result
 from image_to_cash.order.checks import PAYMENT_CODES
 
 pytestmark = pytest.mark.live
@@ -243,4 +243,55 @@ def test_create_a_debtor_and_its_payment_method_then_reuse_it(app, order, tmp_pa
         Flow(screens, order, tmp_path / "reuse").debtor()
     finally:
         close_order(app, screens)
+    app.preflight()
+
+
+def test_a_product_with_another_vat_stops_for_review(app, order, tmp_path):
+    # The workspace's CHR-ERG-01 is Tax-free; the image says 19 %.
+    with pytest.raises(ManualReview, match="the product has the VAT 'Tax-free'"):
+        Flow(Screens(app), order, tmp_path).product(order.items[0])
+    app.preflight()
+
+
+def test_a_run_resumes_after_the_order_then_finds_both_documents(app, order, tmp_path, monkeypatch):
+    # Saves one Debtor, one Product, one Order and its paid Invoice in the test workspace.
+    stamp = time.strftime("%H%M%S")
+    company = f"Test Run {stamp} GmbH"
+    new = order.items[0].model_copy(
+        update={"sku": f"TEST-{stamp}", "description": f"Chair {stamp}"}
+    )
+    # FO-A exists at 250.00 net: the line gets the image's 40.00, with a warning.
+    reused = order.items[1].model_copy(update={"sku": "FO-A", "description": "Field order A"})
+    order = order.model_copy(
+        update={
+            "reference": f"TEST-RUN-{stamp}",
+            "company": company,
+            "billing": order.billing.model_copy(update={"name": company}),
+            "last_name": f"Klein{stamp}",
+            "items": [new, reused],
+        }
+    )
+    screens = Screens(app)
+
+    def stop_before_the_invoice(flow):
+        raise StepFailed("Invoice", "stopped by the test")
+
+    first = Flow(screens, order, tmp_path / "first")
+    with monkeypatch.context() as patch:
+        patch.setattr(Flow, "invoice", stop_before_the_invoice)
+        with pytest.raises(StepFailed, match="stopped by the test"):
+            first.run()
+    assert first.warnings == [
+        "Fakturama dropped the e-mail 'marta.klein@example.test' on Save",
+        "FO-A costs 297.50 gross in Fakturama, not 47.60; the line gets the image's net price "
+        "40.00",
+    ]
+
+    second = Flow(screens, order, tmp_path / "second").run()
+    third = Flow(screens, order, tmp_path / "third").run()
+
+    assert second == Result("done", first.order_no, second.invoice_no, [])
+    assert third == Result("already done", first.order_no, second.invoice_no, [])
+    for title in (second.order_no, second.invoice_no):
+        screens.close_editor(title)
     app.preflight()
