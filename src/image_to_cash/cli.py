@@ -1,6 +1,7 @@
 """Run one order image: read it, then make its Order and paid Invoice in Fakturama."""
 
 import argparse
+import itertools
 import logging
 import shutil
 import sys
@@ -66,6 +67,20 @@ def run(image: Path, run_dir: Path, replay: Path | None, state: dict) -> Result:
     return flow.run()
 
 
+def new_run_dir(runs: Path, stem: str) -> Path:
+    """A new folder for the run; another run in the same second gets -2, -3 and so on."""
+    name = f"{datetime.now():%Y%m%d-%H%M%S}-{stem}"
+    for number in itertools.count(1):
+        path = runs / (name if number == 1 else f"{name}-{number}")
+        try:
+            # mkdir fails if the folder exists, also when another run made it a moment ago.
+            path.mkdir(parents=True)
+            return path
+        except FileExistsError:
+            continue
+    raise AssertionError("unreachable")
+
+
 def start_log(path: Path) -> list[logging.Handler]:
     """Log to the run folder with times, and to the console without."""
     file = logging.FileHandler(path, encoding="utf-8")
@@ -81,13 +96,12 @@ def start_log(path: Path) -> list[logging.Handler]:
 def main(argv: list[str] | None = None) -> int:
     """Exit code 0: done or already done. 2: a person must review. 1: a step failed."""
     args = parse_args(argv)
-    run_dir = args.runs / f"{datetime.now():%Y%m%d-%H%M%S}-{args.image.stem}"
-    run_dir.mkdir(parents=True)
-    shutil.copy2(args.image, run_dir / f"image{args.image.suffix.lower()}")
+    run_dir = new_run_dir(args.runs, args.image.stem)
     handlers = start_log(run_dir / "run.log")
     state: dict = {}
     start = time.monotonic()
     try:
+        shutil.copy2(args.image, run_dir / f"image{args.image.suffix.lower()}")
         result = run(args.image, run_dir, args.replay, state)
         log.info("%s: %s and %s, in %s", result.status, result.order_no, result.invoice_no, run_dir)
         outcome = Outcome(result.status, 0, 0)
@@ -96,6 +110,10 @@ def main(argv: list[str] | None = None) -> int:
         log.error("%s at %s: %s (see %s)", kind, stop.step, stop.reason, run_dir)
         status = "review" if stop.exit_code == 2 else "failed"
         outcome = Outcome(status, stop.exit_code, 0, stop.step, stop.reason)
+    except KeyboardInterrupt:
+        # An operator stops a bot that misbehaves: that is when the report matters most.
+        log.error("Stopped with Ctrl+C (see %s)", run_dir)
+        outcome = Outcome("failed", 1, 0, "Interrupted", "stopped with Ctrl+C")
     except Exception as error:
         # A bug, not a decision: the traceback goes to run.log.
         log.exception("Unexpected error; see %s", run_dir / "run.log")

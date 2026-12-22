@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -17,7 +18,7 @@ def image(tmp_path):
 
 def main(tmp_path, image, outcome, monkeypatch, *extra):
     def fake_run(image, run_dir, replay, state):
-        if isinstance(outcome, Exception):
+        if isinstance(outcome, BaseException):
             raise outcome
         return outcome
 
@@ -47,6 +48,37 @@ def test_the_exit_code_and_log_tell_how_the_run_ended(
     assert got == code
     assert (run_dir / "image.png").read_bytes() == b"png"
     assert last_line in (run_dir / "run.log").read_text(encoding="utf-8")
+
+
+def test_ctrl_c_still_writes_the_report(tmp_path, image, monkeypatch):
+    code, run_dir = main(tmp_path, image, KeyboardInterrupt(), monkeypatch)
+
+    assert code == 1
+    assert "Stopped with Ctrl+C" in (run_dir / "run.log").read_text(encoding="utf-8")
+    report = (run_dir / "report.md").read_text(encoding="utf-8")
+    assert "- Stopped at: **Interrupted**" in report
+
+
+def test_two_runs_in_the_same_second_get_their_own_folders(tmp_path, image, monkeypatch):
+    class Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2026, 12, 23, 9, 30, 0)
+
+    monkeypatch.setattr(cli, "datetime", Now)
+    monkeypatch.setattr(cli, "run", lambda image, run_dir, replay, state: DONE)
+    runs = tmp_path / "runs"
+
+    for _ in range(3):
+        assert cli.main([str(image), "--runs", str(runs)]) == 0
+
+    folders = sorted(path.name for path in runs.iterdir())
+    assert folders == [
+        "20261223-093000-order",
+        "20261223-093000-order-2",
+        "20261223-093000-order-3",
+    ]
+    assert all((runs / folder / "report.md").exists() for folder in folders)
 
 
 def test_an_unexpected_error_keeps_its_traceback_in_the_log(tmp_path, image, monkeypatch):
