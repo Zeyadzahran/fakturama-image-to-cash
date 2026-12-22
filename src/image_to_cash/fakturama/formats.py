@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
-from image_to_cash.errors import UIFailed
+from image_to_cash.errors import NumberFormat, UIFailed
 from image_to_cash.order.model import Address
 
 # The tab titles of Order and Invoice editors until their first Save.
@@ -84,6 +84,9 @@ def parse_money(text: str) -> Decimal:
 def currency_code(text: str) -> str:
     """The currency of an amount as Fakturama shows it: €0.00 is EUR, EUR 675 is EUR."""
     match = MONEY.fullmatch(text.strip())
+    if not match and any(sign in text for sign in [*CURRENCIES, *CURRENCIES.values()]):
+        # Another currency locale, e.g. Germany: 570,00 €.
+        raise NumberFormat(f"Fakturama shows amounts as {text.strip()!r}, not as €1,234.50")
     if not match or not match["currency"]:
         raise UIFailed(f"no currency in {text!r}")
     shown = match["currency"].strip()

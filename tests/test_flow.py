@@ -7,6 +7,7 @@ from image_to_cash.errors import (
     FollowUpExists,
     ManualReview,
     NotOffered,
+    NumberFormat,
     StepFailed,
     UIFailed,
 )
@@ -380,6 +381,18 @@ def test_a_workspace_in_another_currency_stops_before_the_header_is_typed(flow, 
     screens.currency = "USD"
 
     with pytest.raises(ManualReview, match="image is in EUR, the Fakturama workspace in USD"):
+        flow.order_header()
+    assert screens.calls == ["new_order", "read_currency New Order", "close_editor New Order"]
+
+
+def test_another_number_format_stops_for_review_and_names_the_setting(flow, screens):
+    def german(title):
+        screens.calls.append(f"read_currency {title}")
+        raise NumberFormat("Fakturama shows amounts as '0,00 €', not as €1,234.50")
+
+    screens.read_currency = german
+
+    with pytest.raises(ManualReview, match="'0,00 €'.*Currency locale .* Ireland for EUR"):
         flow.order_header()
     assert screens.calls == ["new_order", "read_currency New Order", "close_editor New Order"]
 

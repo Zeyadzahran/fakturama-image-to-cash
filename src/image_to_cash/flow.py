@@ -14,6 +14,7 @@ from image_to_cash.errors import (
     FollowUpExists,
     ManualReview,
     NotOffered,
+    NumberFormat,
     RunStopped,
     StepFailed,
     UIFailed,
@@ -353,7 +354,13 @@ class Flow:
     def currency_problem(self, title: str) -> str | None:
         """Why the workspace's currency, as the document named title shows it, does not fit
         the image; None if it is the image's currency."""
-        workspace = self.screens.read_currency(title)
+        try:
+            workspace = self.screens.read_currency(title)
+        except NumberFormat as error:
+            return (
+                f"{error}: set File > Preferences > General > Currency locale to an "
+                "English-format locale, such as Ireland for EUR"
+            )
         if workspace != self.order.currency:
             return f"the image is in {self.order.currency}, the Fakturama workspace in {workspace}"
         return None

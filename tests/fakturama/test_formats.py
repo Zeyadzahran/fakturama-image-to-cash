@@ -3,7 +3,7 @@ from decimal import Decimal
 
 import pytest
 
-from image_to_cash.errors import UIFailed
+from image_to_cash.errors import NumberFormat, UIFailed
 from image_to_cash.fakturama.formats import (
     Vat,
     address_matches,
@@ -79,6 +79,12 @@ def test_the_currency_of_an_amount(text, code):
 @pytest.mark.parametrize("text", ["0.00", "297.5", "CHF 450", "¥100"])
 def test_an_amount_with_no_known_currency_has_no_code(text):
     with pytest.raises(UIFailed, match="currency"):
+        currency_code(text)
+
+
+@pytest.mark.parametrize("text", ["0,00 €", "€ 0.00", "1.234,50 EUR"])
+def test_another_number_format_is_named(text):
+    with pytest.raises(NumberFormat, match=f"shows amounts as '{text}', not as €1,234.50"):
         currency_code(text)
 
 
