@@ -3,15 +3,13 @@ from pathlib import Path
 
 from image_to_cash.errors import ManualReview
 from image_to_cash.extraction.raw import RawOrder, leaves
+from image_to_cash.ocr_engine import ocr_engine
 
 OCR_STEP = "Check against OCR"
 
 
 def ocr_lines(image: Path) -> list[str]:
-    # Imported here: loading RapidOCR takes seconds, and only this step needs it.
-    from rapidocr_onnxruntime import RapidOCR
-
-    result, _ = RapidOCR()(str(image))
+    result, _ = ocr_engine()(str(image))
     return [text for _box, text, _score in result or []]
 
 

@@ -5,6 +5,7 @@ import numpy as np
 from PIL import Image
 
 from image_to_cash.errors import UIFailed
+from image_to_cash.ocr_engine import ocr_engine
 
 # Cells of one copied row, in copy order. Fakturama copies every cell, also those cut off on
 # screen, as tab-separated text; empty cells come as "null".
@@ -106,10 +107,7 @@ EMPTY_INK = 0.02
 
 
 def ocr_words(image: Image.Image) -> list[Word]:
-    # Imported here: loading RapidOCR takes seconds, and only grid reads need it.
-    from rapidocr_onnxruntime import RapidOCR
-
-    result, _ = RapidOCR()(np.array(image.convert("RGB")))
+    result, _ = ocr_engine()(np.array(image.convert("RGB")))
     return [
         Word(text, int(box[0][0]), int(box[0][1]), int(box[2][0]), int(box[2][1]))
         for box, text, _score in result or []
