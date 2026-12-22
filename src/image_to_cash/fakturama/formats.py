@@ -8,6 +8,9 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from image_to_cash.errors import UIFailed
 from image_to_cash.order.model import Address
 
+# The tab title of an Order editor until its first Save.
+NEW_ORDER = "New Order"
+
 # The address tabs of a Debtor editor, and the roles in its address type popup.
 MAIN_ADDRESS = "Main address"
 SECOND_ADDRESS = "additional address #1"

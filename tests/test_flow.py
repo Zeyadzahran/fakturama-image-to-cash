@@ -19,6 +19,33 @@ NORTHSTAR = {
 OTHER = NORTHSTAR | {"No.": "CUST000002", "Company": "Acme AG"}
 
 
+def copied_line(item):
+    """An Items line as Fakturama copies it, made from the image's line."""
+    return {
+        "Qty.": f"{item.quantity:.2f}",
+        "Item No.": item.sku,
+        "Name": item.description,
+        "VAT": copied_vat(f"{item.vat_pct / 100}"),
+        "U.Price": f"EUR {item.unit_net.normalize():f}",
+        "Discount": f"{-item.discount_pct / 100}",
+        "Price": f"EUR {item.line_net.normalize():f}",
+    }
+
+
+def copied_vat(rate, code="S", name="VAT 19%"):
+    """A VAT as a copied product or Items row holds it."""
+    return f"VAT taxValue: [{rate}] code: [{code}] description: [{name}] name: [{name}]"
+
+
+TOTALS = {
+    "Total Net": "€570.00",
+    "Discount": "0%",
+    "Shipping": "€0.00",
+    "VAT": "€108.30",
+    "Total": "€678.30",
+}
+
+
 def tab_text(address):
     """An Order address tab as Fakturama shows it."""
     lines = [
@@ -47,6 +74,9 @@ class FakeScreens:
         self.duplicate_on_save = False
         self.vats = []  # what the VATs list shows for a name, one list per search
         self.products = []  # what the Products list shows for a SKU, one list per search
+        self.lines = []  # the Items lines, as copied
+        self.line_changes = {}  # a line's index: what set_line shows other than the image
+        self.totals = {}
 
     def screenshot(self, path):
         self.calls.append("screenshot")
@@ -125,6 +155,21 @@ class FakeScreens:
 
     def create_product(self, sku, name, gross, vat):
         self.calls.append(f"create_product {sku} {name} {gross} {vat}")
+
+    def add_product(self, sku):
+        self.calls.append(f"add_product {sku}")
+
+    def set_line(self, index, item):
+        self.calls.append(f"set_line {index} {item.sku}")
+        line = copied_line(item) | self.line_changes.get(index, {})
+        self.lines.append(line)
+        return dict(line)
+
+    def read_lines(self, title):
+        return [dict(line) for line in self.lines]
+
+    def read_totals(self, title):
+        return dict(self.totals)
 
     def find_documents(self, reference):
         self.calls.append(f"find_documents {reference}")
@@ -420,11 +465,6 @@ def test_a_saved_vat_that_is_not_listed_fails(flow, screens):
         flow.vat(Decimal("19"))
 
 
-def copied_vat(rate, code="S", name="VAT 19%"):
-    """A VAT as a copied product row holds it."""
-    return f"VAT taxValue: [{rate}] code: [{code}] description: [{name}] name: [{name}]"
-
-
 CHAIR = {
     "Item No.": "CHR-ERG-01",
     "Name": "Ergonomic Desk Chair",
@@ -493,3 +533,56 @@ def test_a_saved_product_that_is_wrong_or_missing_fails(flow, screens, order):
         flow.product(order.items[0])
     with pytest.raises(StepFailed, match="not in the Products list"):
         flow.product(order.items[0])
+
+
+@pytest.fixture
+def stocked(screens, order):
+    """Both products exist with the image's VAT and price; the totals match the image."""
+    screens.products = [[CHAIR], [CHAIR | {"Item No.": "MAT-DESK-02", "Price": "47.6"}]]
+    screens.totals = dict(TOTALS)
+    return screens
+
+
+def test_lines_are_added_in_order_and_checked(flow, stocked):
+    flow.lines()
+
+    assert stocked.calls == [
+        "find_products CHR-ERG-01",
+        "add_product CHR-ERG-01",
+        "set_line 0 CHR-ERG-01",
+        "find_products MAT-DESK-02",
+        "add_product MAT-DESK-02",
+        "set_line 1 MAT-DESK-02",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("change", "shown"),
+    [
+        ({"Item No.": "CHR-ERG-02"}, "'Item No.': 'CHR-ERG-02'"),
+        ({"Discount": "0.0"}, "'Discount': Decimal('0.0')"),
+        ({"Price": "EUR 500"}, "'Price': Decimal('500.00')"),
+        ({"VAT": copied_vat("0.0", "E", "Tax-free")}, "'VAT': Decimal('0.0')"),
+    ],
+)
+def test_a_line_that_differs_from_the_image_fails(flow, stocked, change, shown):
+    stocked.line_changes = {0: change}
+
+    with pytest.raises(StepFailed, match="Line 1") as stop:
+        flow.lines()
+    assert shown in str(stop.value)
+    assert "add_product MAT-DESK-02" not in stocked.calls
+
+
+def test_wrong_totals_fail(flow, stocked):
+    stocked.totals["Shipping"] = "€4.90"
+
+    with pytest.raises(StepFailed, match=r"\[Order totals\] the totals show"):
+        flow.lines()
+
+
+def test_an_extra_line_fails(flow, stocked, order):
+    stocked.lines = [copied_line(order.items[1])]
+
+    with pytest.raises(StepFailed, match="3 lines, the image has 2"):
+        flow.lines()

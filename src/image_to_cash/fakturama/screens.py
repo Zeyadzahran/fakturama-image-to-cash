@@ -6,6 +6,7 @@ from pywinauto import Desktop
 from pywinauto.base_wrapper import BaseWrapper
 
 from image_to_cash.errors import DuplicateContact, UIFailed
+from image_to_cash.fakturama import clipboard
 from image_to_cash.fakturama.app import App
 from image_to_cash.fakturama.controls import (
     combo_items,
@@ -18,6 +19,7 @@ from image_to_cash.fakturama.controls import (
 )
 from image_to_cash.fakturama.formats import (
     MAIN_ADDRESS,
+    NEW_ORDER,
     ROLES,
     SECOND_ADDRESS,
     STANDARD_RATE,
@@ -25,16 +27,25 @@ from image_to_cash.fakturama.formats import (
     fakturama_money,
     parse_money,
 )
-from image_to_cash.fakturama.grids import ADDRESSES, DOCUMENTS, PRODUCTS, VATS, parse_row
-from image_to_cash.order.model import Address, Order
+from image_to_cash.fakturama.grids import (
+    ADDRESSES,
+    DOCUMENTS,
+    ITEMS,
+    PRODUCTS,
+    VATS,
+    parse_row,
+)
+from image_to_cash.order.model import Address, Item, Order
 
-NEW_ORDER = "New Order"
 SELECTOR = "Select the address"
 ADDRESS_TABS = ("Invoice addr.", "Delivery addr.")
 NEW_DEBTOR = "New Debtor"
 NEW_PAYMENT = "New Term of Payment"
 NEW_VAT = "New TAX Rate"
 NEW_PRODUCT = "New product"
+PRODUCT_SELECTOR = "Select a product"
+# The totals under an Order's or Invoice's Items, by their field names.
+TOTALS = ("Total Net", "Discount", "VAT", "Total")
 
 # A new payment method gets no cash discount and no payment days.
 PAYMENT_TERMS = {"Cash discount": "0%", "Discount Days": "0", "Net Days": "0"}
@@ -239,6 +250,70 @@ class Screens:
     @staticmethod
     def address_box(editor: BaseWrapper) -> BaseWrapper:
         return right_of(address_icons(editor)[0], editor.descendants(control_type="Edit"))
+
+    def add_product(self, sku: str) -> None:
+        """Add a line for the product through the Order's product selector."""
+        app = self.app
+        before = {dialog.handle for dialog in app.dialogs()}
+        app.click(items_icon(app.show(NEW_ORDER)))
+        selector = wait_until(
+            lambda: [d for d in self.product_selectors() if d.handle not in before],
+            10,
+            "the product selector",
+        )[0]
+        search = find(selector, None, "Edit")
+        app.click(search)
+        wait_until(search.has_keyboard_focus, 1, "the search to take the focus")
+        # The selector closes and adds the line as soon as its search leaves one product, so
+        # the SKU is pasted in one go: the rest of a typed SKU would go into the Order.
+        clipboard.put(sku)
+        app.keys("^v")
+        try:
+            wait_until(lambda: not self.product_selectors(), 3, "the selector to close")
+            return
+        except UIFailed:
+            pass
+        # Other products contain the SKU, so the selector stays open: pick the exact one.
+        pane = grid_pane(selector)
+        rows = app.read_rows(pane, PRODUCTS, "Item No.")
+        if len(found := [i for i, row in enumerate(rows) if row["Item No."] == sku]) != 1:
+            raise UIFailed(f"the product selector shows {len(found)} rows with {sku}")
+        app.click_at(app.grid(pane).point(0, "Item No."))
+        app.keys("^{HOME}")
+        app.click_at(app.grid(pane).point(found[0], "Item No."))
+        if (copied := parse_row(app.copy_row(), PRODUCTS)["Item No."]) != sku:
+            raise UIFailed(f"clicked {copied} instead of {sku}")
+        find(selector, "OK", "Button").invoke()
+        wait_until(lambda: not self.product_selectors(), 5, "the selector to close")
+
+    def product_selectors(self) -> list[BaseWrapper]:
+        return [d for d in self.app.dialogs() if d.window_text() == PRODUCT_SELECTOR]
+
+    def set_line(self, index: int, item: Item) -> dict[str, str]:
+        """Give the line at index the image's Qty, net price and discount; return the line."""
+        app = self.app
+        pane = items_pane(app.show(NEW_ORDER))
+        row = app.edit_cell(pane, index, "Qty.", f"{item.quantity}", ITEMS)
+        if row["Item No."] != item.sku:
+            raise UIFailed(f"line {index + 1} is {row['Item No.']}, not {item.sku}")
+        # The product's own price, unless it differs from the image.
+        if parse_money(row["U.Price"]) != item.unit_net:
+            row = app.edit_cell(pane, index, "U.Price", f"{item.unit_net}", ITEMS)
+        if item.discount_pct:
+            row = app.edit_cell(pane, index, "Discount", f"{item.discount_pct}", ITEMS)
+        return row
+
+    def read_lines(self, title: str = NEW_ORDER) -> list[dict[str, str]]:
+        """Every Items line of the Order or Invoice named title."""
+        return self.app.read_rows(items_pane(self.app.show(title)), ITEMS, "Pos.")
+
+    def read_totals(self, title: str = NEW_ORDER) -> dict[str, str]:
+        """The totals under the Items, and the shipping amount."""
+        editor = self.app.show(title)
+        totals = {name: read_value(find(editor, name, "Edit")) for name in TOTALS}
+        shipping = find(editor, "Shipping", "ComboBox")
+        totals["Shipping"] = read_value(right_of(shipping, editor.descendants(control_type="Edit")))
+        return totals
 
     def close_editor(self, title: str) -> None:
         self.app.show(title)
@@ -446,6 +521,39 @@ def address_icons(editor: BaseWrapper) -> list[BaseWrapper]:
     if len(icons) != 2:
         raise UIFailed(f"found {len(icons)} icons under Addresses, expected 2")
     return sorted(icons, key=lambda icon: icon.rectangle().top)
+
+
+def items_icon(editor: BaseWrapper) -> BaseWrapper:
+    """The unnamed icon just under the Items label: it opens the product selector."""
+    label = find(editor, "Items", "Text").rectangle()
+    icons = [
+        icon
+        for icon in editor.descendants(control_type="Image")
+        if abs(icon.rectangle().right - label.right) <= 5
+        and label.bottom <= icon.rectangle().top < label.bottom + 20
+    ]
+    if len(icons) != 1:
+        raise UIFailed(f"found {len(icons)} icons under Items, expected 1")
+    return icons[0]
+
+
+def items_pane(editor: BaseWrapper) -> BaseWrapper:
+    """The Items grid: the innermost pane right of the Items label.
+
+    Unlike other grids it holds a cell editor, so grid_pane's scroll-bars rule does not fit.
+    """
+    label = find(editor, "Items", "Text").rectangle()
+    x, y = label.right + 20, (label.top + label.bottom) // 2
+    panes = [
+        pane
+        for pane in editor.descendants(control_type="Pane")
+        if (box := pane.rectangle()).left <= x <= box.right
+        and box.top <= y <= box.bottom
+        and not pane.children(control_type="Pane")
+    ]
+    if len(panes) != 1:
+        raise UIFailed(f"found {len(panes)} Items grids")
+    return panes[0]
 
 
 def grid_pane(parent: BaseWrapper) -> BaseWrapper:

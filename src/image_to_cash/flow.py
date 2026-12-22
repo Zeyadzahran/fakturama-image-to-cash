@@ -8,13 +8,16 @@ from typing import TYPE_CHECKING
 from image_to_cash.errors import DuplicateContact, ManualReview, RunStopped, StepFailed, UIFailed
 from image_to_cash.fakturama.formats import (
     MAIN_ADDRESS,
+    NEW_ORDER,
     ROLES,
     SECOND_ADDRESS,
     STANDARD_CODE,
     STANDARD_RATE,
     address_matches,
     fakturama_date,
+    fakturama_money,
     gross_price,
+    parse_discount,
     parse_money,
     parse_vat,
     vat_name,
@@ -173,6 +176,37 @@ class Flow:
         compare_debtor(shown, expected, "after Save")
         self.screens.close_editor(title)
 
+    def lines(self) -> None:
+        """Add the image's lines in order, each checked as it is made, then check the totals."""
+        for index, item in enumerate(self.order.items):
+            self.product(item)
+            name = f"Line {index + 1}"
+            with self.step(name):
+                self.screens.add_product(item.sku)
+                if wrong := line_differences(self.screens.set_line(index, item), item):
+                    raise StepFailed(name, f"{item.sku} shows {wrong}")
+        with self.step("Order totals"):
+            self.check_items(NEW_ORDER, "Order totals", StepFailed)
+
+    def check_items(self, title: str, step: str, stop: type[RunStopped]) -> None:
+        """The Order or Invoice named title has exactly the image's lines and totals."""
+        order = self.order
+        lines = self.screens.read_lines(title)
+        if len(lines) != len(order.items):
+            raise stop(step, f"{len(lines)} lines, the image has {len(order.items)}")
+        for line, item in zip(lines, order.items, strict=True):
+            if wrong := line_differences(line, item):
+                raise stop(step, f"the line {line['Item No.']} shows {wrong} for {item.sku}")
+        expected = {
+            "Total Net": fakturama_money(order.net_total),
+            "Discount": "0%",
+            "Shipping": fakturama_money(Decimal(0)),
+            "VAT": fakturama_money(order.vat_total),
+            "Total": fakturama_money(order.gross_total),
+        }
+        if (totals := self.screens.read_totals(title)) != expected:
+            raise stop(step, f"the totals show {totals}, expected {expected}")
+
     def product(self, item: Item) -> None:
         """Make sure one product with the line's SKU exists: reuse it, or create it (VAT first).
 
@@ -244,6 +278,27 @@ class Flow:
             if not address_matches(shown[tab], order.company, person, address)
         }:
             raise stop("Debtor", f"the Order's addresses differ from the image: {wrong}")
+
+
+def line_differences(line: dict[str, str], item: Item) -> dict[str, object]:
+    """What an Items line, as copied, shows other than the image's line."""
+    shown = {
+        "Item No.": line["Item No."],
+        "Qty.": Decimal(line["Qty."]),
+        "U.Price": parse_money(line["U.Price"]),
+        "Discount": parse_discount(line["Discount"]),
+        "VAT": parse_vat(line["VAT"]).rate,
+        "Price": parse_money(line["Price"]),
+    }
+    expected = {
+        "Item No.": item.sku,
+        "Qty.": item.quantity,
+        "U.Price": item.unit_net,
+        "Discount": item.discount_pct,
+        "VAT": item.vat_pct,
+        "Price": item.line_net,
+    }
+    return {column: shown[column] for column in shown if shown[column] != expected[column]}
 
 
 def debtor_fields(order: Order) -> dict[str, str]:
