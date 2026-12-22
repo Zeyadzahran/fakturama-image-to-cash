@@ -197,6 +197,7 @@ Start at `flow.py`. It holds every step and decision, and never imports pywinaut
 | --- | --- |
 | `cli.py` | The command: run folder, preflight, extraction, flow, exit code |
 | `flow.py` | The steps in the brief's order, with reuse, create and stop decisions |
+| `compare.py` | What Fakturama shows compared with the image; no screens, each check returns the difference or nothing |
 | `extraction/` | Gemini call, OCR check, parsing the text into an `Order` |
 | `order/` | The `Order` model, the arithmetic checks, exact matching of rows |
 | `fakturama/app.py` | One Fakturama process: keys and clicks only while it is in front, read-back, Save with proof |
