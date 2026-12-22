@@ -27,6 +27,34 @@ def field_after_label(parent: BaseWrapper, label: str, control_type: str = "Edit
     return right_of(find(parent, label, "Text"), parent.descendants(control_type=control_type))
 
 
+def row_after_label(parent: BaseWrapper, label: str, count: int) -> list[BaseWrapper]:
+    """The first count Edits right of label on its row, left to right: First and Last name."""
+    box = find(parent, label, "Text").rectangle()
+    middle = (box.top + box.bottom) // 2
+    row = sorted(
+        (
+            edit
+            for edit in parent.descendants(control_type="Edit")
+            if edit.rectangle().left >= box.right
+            and edit.rectangle().top <= middle <= edit.rectangle().bottom
+        ),
+        key=lambda edit: edit.rectangle().left,
+    )
+    if len(row) < count:
+        raise UIFailed(f"{len(row)} fields right of {label!r}, expected {count}")
+    return row[:count]
+
+
+def combo_items(combo: BaseWrapper) -> list[str]:
+    """The items of a combo, without the space Fakturama adds to some."""
+    combo.expand()
+    try:
+        items = wait_until(lambda: combo.descendants(control_type="ListItem"), 2, "combo items")
+        return [item.window_text().strip() for item in items]
+    finally:
+        combo.collapse()
+
+
 def right_of(label: BaseWrapper, controls: list[BaseWrapper]) -> BaseWrapper:
     """The nearest control to the right of label, on the same row."""
     box = label.rectangle()

@@ -5,6 +5,13 @@ from image_to_cash.order.model import Order
 
 CENT = Decimal("0.01")
 
+# The brief's mapping from the image's payment method to Fakturama's payment code.
+PAYMENT_CODES = {
+    "Bank Transfer": "Credit transfer",
+    "Credit Card": "Credit card",
+    "SEPA Direct Debit": "SEPA direct debit",
+}
+
 
 def cents(value: Decimal) -> Decimal:
     return value.quantize(CENT, rounding=ROUND_HALF_UP)
@@ -40,6 +47,8 @@ def check(order: Order) -> None:
         problems.append(
             f"net {order.net_total} + VAT {order.vat_total} is not gross {order.gross_total}"
         )
+    if order.payment_method not in PAYMENT_CODES:
+        problems.append(f"payment method {order.payment_method!r} has no Fakturama payment code")
     if order.paid and order.payment_date is None:
         problems.append("order is PAID but has no payment date")
 

@@ -1,0 +1,372 @@
+from datetime import date
+from pathlib import Path
+
+from pywinauto import Desktop
+from pywinauto.base_wrapper import BaseWrapper
+
+from image_to_cash.errors import DuplicateContact, UIFailed
+from image_to_cash.fakturama.app import App
+from image_to_cash.fakturama.controls import (
+    combo_items,
+    field_after_label,
+    find,
+    read_value,
+    right_of,
+    row_after_label,
+    wait_until,
+)
+from image_to_cash.fakturama.formats import MAIN_ADDRESS, ROLES, SECOND_ADDRESS, fakturama_date
+from image_to_cash.fakturama.grids import ADDRESSES, DOCUMENTS, parse_row
+from image_to_cash.order.model import Address, Order
+
+NEW_ORDER = "New Order"
+SELECTOR = "Select the address"
+ADDRESS_TABS = ("Invoice addr.", "Delivery addr.")
+NEW_DEBTOR = "New Debtor"
+NEW_PAYMENT = "New Term of Payment"
+
+# A new payment method gets no cash discount and no payment days.
+PAYMENT_TERMS = {"Cash discount": "0%", "Discount Days": "0", "Net Days": "0"}
+
+# What UIA shows inside a NatTable grid: its scroll bars and nothing else.
+SCROLL_PARTS = {"ScrollBar", "Button", "Thumb"}
+# The icon of a Documents row tells an Order from an Invoice.
+ICONS = {"Orders": "ICON_ORDER", "Invoices": "ICON_INVOICE"}
+
+
+class Screens:
+    """The Fakturama screens the flow uses. Each action checks its result or raises UIFailed."""
+
+    def __init__(self, app: App) -> None:
+        self.app = app
+
+    def screenshot(self, path: Path) -> None:
+        # A screen grab shows whatever is on top, so Fakturama comes to the front first.
+        self.app.front()
+        self.app.screenshot(path)
+
+    def find_documents(self, reference: str) -> dict[str, list[dict[str, str]]]:
+        """The Orders and the Invoices whose Cust.Ref. is exactly reference."""
+        app = self.app
+        app.front()
+        app.click(find(app.main(), "Documents", "Text"))
+        view = wait_until(
+            lambda: app.main().descendants(title="Documents", control_type="Tab"), 5, "Documents"
+        )[0]
+        found = {}
+        for node in ("Orders", "Invoices"):
+            app.click(find(view, node, "TreeItem"))
+            # The search stays when another list is picked, so it is typed for each list.
+            app.set_text(find(view, None, "Edit"), reference, commit="")
+            rows = app.read_rows(grid_pane(view), DOCUMENTS, "Document")
+            # Right after a click on another list, the grid can still show the old one.
+            if wrong := [
+                row["Document"] for row in rows if not row["Icon"].startswith(ICONS[node])
+            ]:
+                raise UIFailed(f"the {node} list shows other documents: {wrong}")
+            # Search also matches part of a reference, and other columns.
+            found[node] = [row for row in rows if row["Cust.Ref."] == reference]
+        app.set_text(find(view, None, "Edit"), "", commit="")
+        return found
+
+    def new_order(self) -> str:
+        """Open a New Order and return the No. Fakturama proposes."""
+        self.app.front()
+        find(self.app.main(), "Create: New Order", "Button").invoke()
+        return read_value(field_after_label(self.app.editor(NEW_ORDER), "No."))
+
+    def fill_order_header(self, order_date: date, reference: str) -> None:
+        app = self.app
+        editor = app.editor(NEW_ORDER)
+        # Typing into the segmented Date field scrambles it; pasting works.
+        app.set_text(field_after_label(editor, "Date"), fakturama_date(order_date), paste=True)
+        app.set_text(find(editor, "Cust.Ref.", "Edit"), reference)
+        app.select(field_after_label(editor, "Date", "ComboBox"), "Net")
+
+    def read_order_header(self) -> dict[str, str]:
+        editor = self.app.editor(NEW_ORDER)
+        return {
+            "No.": read_value(field_after_label(editor, "No.")),
+            "Date": read_value(field_after_label(editor, "Date")),
+            "Cust.Ref.": read_value(find(editor, "Cust.Ref.", "Edit")),
+            "Price mode": read_value(field_after_label(editor, "Date", "ComboBox")).strip(),
+            "VAT": read_value(find(editor, "VAT", "ComboBox")).strip(),
+        }
+
+    def search_addresses(self, company: str) -> list[dict[str, str]]:
+        """Open the Order's address selector, search for company, and read every row."""
+        app = self.app
+        before = {dialog.handle for dialog in app.dialogs()}
+        # After a new Debtor is saved, its editor is in front of the Order.
+        app.click(address_icons(app.show(NEW_ORDER))[0])
+        wait_until(
+            lambda: [d for d in self.selectors() if d.handle not in before], 10, "the selector"
+        )
+        # set_text waits for the search field to take the focus: a search typed too early once
+        # filtered nothing, and another Debtor was copied.
+        app.set_text(find(self.selector(), None, "Edit"), company, commit="")
+        return app.read_rows(grid_pane(self.selector()), ADDRESSES, "Company")
+
+    def pick_address(self, index: int, row: dict[str, str]) -> None:
+        """Select the row at index of the open selector, check it is row, and press OK."""
+        app = self.app
+        pane = grid_pane(self.selector())
+        # Reading the rows moved the selection down, and a long list scrolls with it.
+        app.click_at(app.grid(pane).point(0, "Company"))
+        app.keys("^{HOME}")
+        app.click_at(app.grid(pane).point(index, "Company"))
+        if (copied := parse_row(app.copy_row(), ADDRESSES)) != row:
+            raise UIFailed(f"clicked {copied['No.']} instead of {row['No.']}")
+        find(self.selector(), "OK", "Button").invoke()
+        wait_until(lambda: not self.selectors(), 5, "the selector to close")
+
+    def cancel_selector(self) -> None:
+        find(self.selector(), "Cancel", "Button").invoke()
+        wait_until(lambda: not self.selectors(), 5, "the selector to close")
+
+    def selectors(self) -> list[BaseWrapper]:
+        return [dialog for dialog in self.app.dialogs() if dialog.window_text() == SELECTOR]
+
+    def selector(self) -> BaseWrapper:
+        if len(found := self.selectors()) != 1:
+            raise UIFailed(f"{len(found)} address selectors are open")
+        return found[0]
+
+    def order_addresses(self) -> dict[str, str]:
+        """The text of the Order's Invoice and Delivery address tabs; "" for a missing tab."""
+        app = self.app
+        editor = app.show(NEW_ORDER)
+        shown = {}
+        for name in ADDRESS_TABS:
+            if not (tab := editor.descendants(title=name, control_type="TabItem")):
+                shown[name] = ""
+                continue
+            app.click(tab[0])
+            # UIA shows the text of an address tab only once it is selected; until then the
+            # text box can still be the other tab's.
+            wait_until(tab[0].is_selected, 2, f"the {name} tab")
+            shown[name] = wait_until(lambda: read_value(self.address_box(editor)), 2, name)
+        return shown
+
+    @staticmethod
+    def address_box(editor: BaseWrapper) -> BaseWrapper:
+        return right_of(address_icons(editor)[0], editor.descendants(control_type="Edit"))
+
+    def close_editor(self, title: str) -> None:
+        self.app.show(title)
+        self.app.close_editor(title)
+
+    def open_new_debtor(self) -> None:
+        self.app.front()
+        self.app.click(find(self.app.main(), "New Contact", "Text"))
+        self.app.editor(NEW_DEBTOR)
+
+    def debtor_payment_methods(self) -> list[str]:
+        """What the New Debtor's Payment combo offers: each payment method's Description."""
+        self.app.click(find(self.app.show(NEW_DEBTOR), "Miscellaneous", "TabItem"))
+        return combo_items(find(self.app.editor(NEW_DEBTOR), "Payment", "ComboBox"))
+
+    def create_payment_method(self, name: str, code: str) -> None:
+        """Save a payment method with Name and Description name, the payment code, no terms."""
+        app = self.app
+        app.front()
+        app.click(find(app.main(), "terms of payment", "Text"))
+        wait_until(
+            lambda: app.main().descendants(
+                title="Create a new term of payment", control_type="Button"
+            ),
+            5,
+            "the terms of payment list",
+        )[0].invoke()
+        editor = app.editor(NEW_PAYMENT)
+        app.set_text(find(editor, "Name", "Edit"), name)
+        app.set_text(find(editor, "Description", "Edit"), name)
+        # UIA names this combo by its untranslated resource key.
+        app.select(find(editor, "!editorPaymentPaymentcode!", "ComboBox"), code)
+        terms = {field: read_value(find(editor, field, "Edit")) for field in PAYMENT_TERMS}
+        if terms != PAYMENT_TERMS:
+            raise UIFailed(f"the new payment method has the terms {terms}")
+        self.close_editor(app.save(NEW_PAYMENT))
+
+    def fill_debtor(self, order: Order) -> None:
+        """Type the image's customer into the New Debtor: one address, or two with their roles.
+
+        Fakturama's "Duplicate Contact" warning stops the typing; it is left open for a person.
+        """
+        try:
+            self.type_debtor(order)
+        except UIFailed:
+            self.raise_duplicate_contact()
+            raise
+        self.raise_duplicate_contact()
+
+    def raise_duplicate_contact(self) -> None:
+        for dialog in self.app.dialogs():
+            if dialog.window_text() == "Duplicate Contact":
+                texts = [text.window_text() for text in dialog.descendants(control_type="Text")]
+                message = " ".join(" ".join(texts).split())
+                raise DuplicateContact(message or "Fakturama opened 'Duplicate Contact'")
+
+    def type_debtor(self, order: Order) -> None:
+        app = self.app
+        app.click(find(app.show(NEW_DEBTOR), "Addresses", "TabItem"))
+        editor = app.editor(NEW_DEBTOR)
+        # Company is a multi-line field: Tab would be typed into it.
+        app.set_text(find(editor, "Company", "Edit"), order.company, commit="^{TAB}")
+        first, last = row_after_label(editor, "First Name Last Name", 2)
+        app.set_text(first, order.first_name)
+        app.set_text(last, order.last_name)
+        one_address = order.delivery == order.billing
+        self.fill_address(
+            MAIN_ADDRESS, order.billing, order.company, ROLES[: 2 if one_address else 1]
+        )
+        app.set_text(find(self.address_tab(MAIN_ADDRESS), "E-Mail", "Edit"), order.email)
+        app.set_text(find(self.address_tab(MAIN_ADDRESS), "Telephone", "Edit"), order.phone)
+        if not one_address:
+            find(app.editor(NEW_DEBTOR), "+", "Button").invoke()
+            wait_until(
+                lambda: self.address_tabs(NEW_DEBTOR) == [MAIN_ADDRESS, SECOND_ADDRESS], 3, "+"
+            )
+            self.fill_address(SECOND_ADDRESS, order.delivery, order.company, ROLES[1:])
+        app.click(find(app.editor(NEW_DEBTOR), "Miscellaneous", "TabItem"))
+        editor = app.editor(NEW_DEBTOR)
+        app.set_text(find(editor, "Alias name", "Edit"), order.alias)
+        app.select(find(editor, "Payment", "ComboBox"), order.payment_method)
+        app.select(find(editor, "Net or Gross", "ComboBox"), "Net")
+
+    def fill_address(
+        self, name: str, address: Address, company: str, roles: tuple[str, ...]
+    ) -> None:
+        app = self.app
+        app.click(find(app.editor(NEW_DEBTOR), name, "TabItem"))
+        tab = self.address_tab(name)
+        if address.name != company:
+            app.set_text(find(tab, "additional name", "Edit"), address.name)
+        app.set_text(find(tab, "Street", "Edit"), address.street)
+        zip_code, city = row_after_label(tab, "ZIP - City", 2)
+        app.set_text(zip_code, address.zip)
+        app.set_text(city, address.city)
+        app.select(find(tab, "Country", "ComboBox"), address.country)
+        self.set_roles(name, roles)
+
+    def set_roles(self, name: str, roles: tuple[str, ...]) -> None:
+        """Tick exactly these roles in the address type popup of one address tab."""
+        tab = self.address_tab(name)
+        label = find(tab, "address type", "Text").rectangle()
+        buttons = [
+            button
+            for button in tab.descendants(control_type="Button")
+            if not button.window_text() and abs(button.rectangle().top - label.top) < 8
+        ]
+        if len(buttons) != 1:
+            raise UIFailed(f"{len(buttons)} address type buttons in {name!r}")
+        below = buttons[0].rectangle().bottom
+        buttons[0].invoke()
+
+        # Old popups stay in UIA, and toggling their boxes changes another address without a
+        # word (smoke test). Only the boxes just under this button belong to its popup.
+        def boxes() -> list[BaseWrapper]:
+            found = [
+                box
+                for window in Desktop(backend="uia").windows(process=self.app.pid)
+                for box in window.descendants(control_type="CheckBox")
+                if box.window_text() in ROLES and 0 <= box.rectangle().top - below < 40
+            ]
+            return found if len(found) == len(ROLES) else []
+
+        for box in wait_until(boxes, 3, "the address type popup"):
+            if (box.get_toggle_state() == 1) != (box.window_text() in roles):
+                box.toggle()
+        # Enter would answer the warning if one opened in the meantime.
+        self.raise_duplicate_contact()
+        self.app.keys("{ENTER}")
+        wait_until(
+            lambda: self.address_role(self.address_tab(name)) == ",".join(roles),
+            2,
+            f"{name!r} to show the roles {roles}",
+        )
+
+    def address_tab(self, name: str, title: str = NEW_DEBTOR) -> BaseWrapper:
+        return find(self.app.editor(title), name, "Tab")
+
+    def address_tabs(self, title: str) -> list[str]:
+        names = (MAIN_ADDRESS, SECOND_ADDRESS)
+        tabs = self.app.editor(title).descendants(control_type="TabItem")
+        return [tab.window_text() for tab in tabs if tab.window_text() in names]
+
+    @staticmethod
+    def address_role(tab: BaseWrapper) -> str:
+        return read_value(row_after_label(tab, "address type", 1)[0])
+
+    def read_debtor(self, title: str = NEW_DEBTOR) -> dict[str, str]:
+        """Every field fill_debtor types, as the Debtor editor named title shows it."""
+        app = self.app
+        app.click(find(app.show(title), "Addresses", "TabItem"))
+        editor = app.editor(title)
+        first, last = row_after_label(editor, "First Name Last Name", 2)
+        fields = {
+            "Company": read_value(find(editor, "Company", "Edit")),
+            "First Name": read_value(first),
+            "Last Name": read_value(last),
+        }
+        for name in self.address_tabs(title):
+            app.click(find(app.editor(title), name, "TabItem"))
+            tab = self.address_tab(name, title)
+            zip_code, city = row_after_label(tab, "ZIP - City", 2)
+            shown = {
+                "additional name": read_value(find(tab, "additional name", "Edit")),
+                "Street": read_value(find(tab, "Street", "Edit")),
+                "ZIP": read_value(zip_code),
+                "City": read_value(city),
+                "Country": read_value(find(tab, "Country", "ComboBox")).strip(),
+                "address type": self.address_role(tab),
+            }
+            if name == MAIN_ADDRESS:
+                shown["E-Mail"] = read_value(find(tab, "E-Mail", "Edit"))
+                shown["Telephone"] = read_value(find(tab, "Telephone", "Edit"))
+            fields |= {f"{name}: {field}": value for field, value in shown.items()}
+        app.click(find(app.editor(title), "Miscellaneous", "TabItem"))
+        editor = app.editor(title)
+        for field in ("Alias name", "Discount"):
+            fields[field] = read_value(find(editor, field, "Edit"))
+        for field in ("Payment", "Net or Gross"):
+            fields[field] = read_value(find(editor, field, "ComboBox")).strip()
+        return fields
+
+    def save_debtor(self) -> str:
+        """Save the New Debtor once and return its new title."""
+        try:
+            return self.app.save(NEW_DEBTOR)
+        except UIFailed:
+            # The warning can also open on Save; it is the reason, not "no sign of a save".
+            self.raise_duplicate_contact()
+            raise
+
+    def close_new_debtor(self) -> None:
+        self.close_editor(NEW_DEBTOR)
+
+
+def address_icons(editor: BaseWrapper) -> list[BaseWrapper]:
+    """The two unnamed icons under Addresses, top first: select an address, new address."""
+    label = find(editor, "Addresses", "Text").rectangle()
+    icons = [
+        icon
+        for icon in editor.descendants(control_type="Image")
+        if abs(icon.rectangle().right - label.right) <= 5
+        and label.bottom <= icon.rectangle().top < label.bottom + 80
+    ]
+    if len(icons) != 2:
+        raise UIFailed(f"found {len(icons)} icons under Addresses, expected 2")
+    return sorted(icons, key=lambda icon: icon.rectangle().top)
+
+
+def grid_pane(parent: BaseWrapper) -> BaseWrapper:
+    """The tallest grid under parent: UIA sees a NatTable as a pane with only scroll bars."""
+    grids = [
+        pane
+        for pane in parent.descendants(control_type="Pane")
+        if all(part.element_info.control_type in SCROLL_PARTS for part in pane.descendants())
+    ]
+    if not grids:
+        raise UIFailed("no grid found")
+    return max(grids, key=lambda pane: pane.rectangle().height())

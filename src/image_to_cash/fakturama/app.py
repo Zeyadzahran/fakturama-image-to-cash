@@ -13,7 +13,7 @@ from pywinauto.findwindows import ElementAmbiguousError, ElementNotFoundError
 
 from image_to_cash.errors import UIFailed
 from image_to_cash.fakturama import clipboard
-from image_to_cash.fakturama.controls import escape_keys, find, read_value, wait_until
+from image_to_cash.fakturama.controls import combo_items, escape_keys, find, read_value, wait_until
 from image_to_cash.fakturama.grids import Grid, parse_row
 
 MAIN_TITLE = r"Fakturama - .*"
@@ -74,6 +74,19 @@ class App:
 
         # A new editor takes about 2.5 s to appear in UIA.
         return wait_until(panes, timeout, f"one {title!r} editor")[0]
+
+    def show(self, title: str) -> BaseWrapper:
+        """Click the tab of the editor named title, so its fields can be clicked, and return it."""
+        tabs = [
+            tab
+            for tab in self.main().descendants(control_type="TabItem")
+            if tab.window_text().lstrip("*") == title
+        ]
+        if len(tabs) != 1:
+            raise UIFailed(f"{len(tabs)} tabs named {title!r} are open")
+        self.front()
+        self.click(tabs[0])
+        return self.editor(title)
 
     def tabs(self) -> list[str]:
         return [tab.window_text() for tab in self.main().descendants(control_type="TabItem")]
@@ -162,6 +175,20 @@ class App:
             except UIFailed:
                 pass
         raise UIFailed(f"typed {text!r} but the field shows {read_value(control)!r}")
+
+    def select(self, combo: BaseWrapper, text: str) -> None:
+        """Pick the combo item that reads text with real keys, then read the combo back.
+
+        UIA's own select changes what the combo shows, but Fakturama loses it on Save.
+        """
+        items = combo_items(combo)
+        if items.count(text) != 1:
+            raise UIFailed(f"{items.count(text)} items {text!r} in the list {items}")
+        self.click(combo)
+        # A click that a dialog swallowed opens nothing; then the keys must not be typed.
+        wait_until(combo.is_expanded, 1, "the list to open")
+        self.keys("{HOME}" + "{DOWN}" * items.index(text) + "{ENTER}")
+        wait_until(lambda: read_value(combo).strip() == text, 1, f"the combo to show {text!r}")
 
     def close_editor(self, title: str) -> None:
         """Close the editor in front, named title, if nothing in it is unsaved.

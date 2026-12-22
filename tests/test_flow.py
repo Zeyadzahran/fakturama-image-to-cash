@@ -1,0 +1,356 @@
+import pytest
+
+from image_to_cash.errors import DuplicateContact, ManualReview, StepFailed, UIFailed
+from image_to_cash.flow import EMAIL, Existing, Flow, debtor_fields
+
+NORTHSTAR = {
+    "No.": "CUST000001",
+    "First Name": "Marta",
+    "Name": "Klein",
+    "Company": "Northstar Office GmbH",
+    "ZIP": "10117",
+    "City": "Berlin",
+    "Roles": "BILLING",
+    "Extra 1": "",
+    "Extra 2": "",
+}
+OTHER = NORTHSTAR | {"No.": "CUST000002", "Company": "Acme AG"}
+
+
+def tab_text(address):
+    """An Order address tab as Fakturama shows it."""
+    lines = [
+        "Northstar Office GmbH",
+        "Marta Klein",
+        address.street,
+        f"{address.zip} {address.city}",
+    ]
+    return "\r\n".join(lines)
+
+
+class FakeScreens:
+    """Stands in for fakturama.screens.Screens: scripted answers, and a log of every call."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.screenshot_fails = False
+        self.documents = {"Orders": [], "Invoices": []}
+        self.header = {}
+        self.searches = []  # rows of the address selector, one list per search
+        self.addresses = {}
+        self.methods = []  # what the Payment combo offers, one list per New Debtor
+        self.debtor = {}  # what the Debtor editor shows
+        self.saved_debtor = None  # what it shows after Save; None: the same
+        self.duplicate = False
+        self.duplicate_on_save = False
+
+    def screenshot(self, path):
+        self.calls.append("screenshot")
+        if self.screenshot_fails:
+            raise UIFailed("cannot find the Fakturama window")
+        path.write_bytes(b"png")
+
+    def new_order(self):
+        self.calls.append("new_order")
+        self.header = {"No.": "PO000012", "Price mode": "Gross", "VAT": "With VAT"}
+        return "PO000012"
+
+    def fill_order_header(self, order_date, reference):
+        self.calls.append("fill_order_header")
+        self.header |= {"Date": f"{order_date:%b} {order_date.day}, {order_date.year}"}
+        self.header |= {"Cust.Ref.": reference, "Price mode": "Net"}
+
+    def read_order_header(self):
+        return dict(self.header)
+
+    def search_addresses(self, company):
+        self.calls.append(f"search_addresses {company}")
+        return self.searches.pop(0)
+
+    def pick_address(self, index, row):
+        self.calls.append(f"pick_address {index} {row['No.']}")
+
+    def order_addresses(self):
+        self.calls.append("order_addresses")
+        return self.addresses
+
+    def cancel_selector(self):
+        self.calls.append("cancel_selector")
+
+    def open_new_debtor(self):
+        self.calls.append("open_new_debtor")
+
+    def debtor_payment_methods(self):
+        return self.methods.pop(0)
+
+    def close_new_debtor(self):
+        self.calls.append("close_new_debtor")
+
+    def create_payment_method(self, name, code):
+        self.calls.append(f"create_payment_method {name} {code}")
+
+    def fill_debtor(self, order):
+        self.calls.append("fill_debtor")
+        if self.duplicate:
+            raise DuplicateContact("There is already a contact with the same name and street")
+
+    def read_debtor(self, title="New Debtor"):
+        if title != "New Debtor" and self.saved_debtor is not None:
+            return dict(self.saved_debtor)
+        return dict(self.debtor)
+
+    def save_debtor(self):
+        self.calls.append("save_debtor")
+        if self.duplicate_on_save:
+            raise DuplicateContact("There is already a contact with the same name and street")
+        return "Northstar Office GmbH"
+
+    def close_editor(self, title):
+        self.calls.append(f"close_editor {title}")
+
+    def find_documents(self, reference):
+        self.calls.append(f"find_documents {reference}")
+        return {
+            node: [{"Document": number, "Cust.Ref.": reference} for number in numbers]
+            for node, numbers in self.documents.items()
+        }
+
+
+@pytest.fixture
+def screens(order):
+    screens = FakeScreens()
+    screens.addresses = {
+        "Invoice addr.": tab_text(order.billing),
+        "Delivery addr.": tab_text(order.delivery),
+    }
+    return screens
+
+
+@pytest.fixture
+def creating(screens, order):
+    """No Debtor yet; after it is saved, the selector finds it."""
+    screens.searches = [[OTHER], [OTHER, NORTHSTAR]]
+    screens.methods = [["Pay Cash", "Bank Transfer"]]
+    screens.debtor = debtor_fields(order)
+    return screens
+
+
+@pytest.fixture
+def flow(screens, order, tmp_path):
+    return Flow(screens, order, tmp_path / "run")
+
+
+def test_a_step_that_works_takes_no_screenshot(flow, screens):
+    with flow.step("Order header"):
+        pass
+
+    assert screens.calls == []
+
+
+def test_a_ui_failure_becomes_a_step_failure_with_a_screenshot(flow, tmp_path):
+    with pytest.raises(StepFailed, match=r"\[Order header\] Save is missing"):
+        with flow.step("Order header"):
+            raise UIFailed("Save is missing")
+
+    assert (tmp_path / "run" / "01-order-header.png").read_bytes() == b"png"
+
+
+def test_a_review_stop_keeps_its_kind_and_gets_a_screenshot(flow, screens):
+    with pytest.raises(ManualReview):
+        with flow.step("Debtor"):
+            raise ManualReview("Debtor", "2 exact matches")
+
+    assert screens.calls == ["screenshot"]
+
+
+def test_a_failed_screenshot_is_a_warning_and_the_stop_is_kept(flow, screens):
+    screens.screenshot_fails = True
+
+    with pytest.raises(StepFailed, match="Save is missing"):
+        with flow.step("Order header"):
+            raise UIFailed("Save is missing")
+
+    assert flow.warnings == [
+        "no screenshot of Order header: UIFailed('cannot find the Fakturama window')"
+    ]
+
+
+def test_no_document_means_a_fresh_start(flow):
+    assert flow.check_documents() is Existing.FRESH
+    assert flow.order_no is None
+
+
+def test_an_order_without_invoice_is_resumed(flow, screens):
+    screens.documents["Orders"] = ["PO000001"]
+
+    assert flow.check_documents() is Existing.ORDER_ONLY
+    assert flow.order_no == "PO000001"
+
+
+def test_an_order_with_its_invoice_is_done(flow, screens):
+    screens.documents = {"Orders": ["PO000001"], "Invoices": ["INV000001"]}
+
+    assert flow.check_documents() is Existing.DONE
+    assert (flow.order_no, flow.invoice_no) == ("PO000001", "INV000001")
+
+
+@pytest.mark.parametrize(
+    "documents",
+    [
+        {"Orders": ["PO000001", "PO000002"], "Invoices": []},
+        {"Orders": ["PO000001"], "Invoices": ["INV000001", "INV000002"]},
+        {"Orders": [], "Invoices": ["INV000001"]},
+    ],
+)
+def test_more_documents_than_one_run_makes_stop_for_review(flow, screens, documents):
+    screens.documents = documents
+
+    with pytest.raises(ManualReview, match="WEB-2026-0714-A17 has Orders"):
+        flow.check_documents()
+    assert screens.calls[-1] == "screenshot"
+
+
+def test_the_header_keeps_the_proposed_number(flow, screens):
+    assert flow.order_header() == "PO000012"
+    assert screens.header["Date"] == "Jul 14, 2026"
+
+
+def test_a_header_field_that_did_not_take_the_value_stops(flow, screens):
+    screens.fill_order_header = lambda order_date, reference: None
+
+    with pytest.raises(StepFailed, match="'Price mode': 'Gross'"):
+        flow.order_header()
+
+
+def test_one_exact_debtor_is_selected_and_its_addresses_checked(flow, screens):
+    screens.searches = [[OTHER, NORTHSTAR]]
+
+    flow.debtor()
+
+    assert screens.calls == [
+        "search_addresses Northstar Office GmbH",
+        "pick_address 1 CUST000001",
+        "order_addresses",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("rows", "reason"),
+    [
+        ([NORTHSTAR, NORTHSTAR | {"No.": "CUST000009"}], "2 exact matches"),
+        ([NORTHSTAR | {"ZIP": "10119"}], "exists with different details"),
+    ],
+)
+def test_an_ambiguous_debtor_stops_before_any_pick(flow, screens, rows, reason):
+    screens.searches = [rows]
+
+    with pytest.raises(ManualReview, match=reason):
+        flow.debtor()
+    assert not any(call.startswith("pick_address") for call in screens.calls)
+
+
+def test_a_debtor_with_another_delivery_address_stops_for_review(flow, screens, order):
+    screens.searches = [[NORTHSTAR]]
+    screens.addresses["Delivery addr."] = tab_text(order.billing)
+
+    with pytest.raises(ManualReview, match="addresses differ from the image.*Delivery addr."):
+        flow.debtor()
+
+
+def test_a_missing_debtor_is_created_saved_once_and_selected_again(flow, creating):
+    flow.debtor()
+
+    assert creating.calls == [
+        "search_addresses Northstar Office GmbH",
+        "cancel_selector",
+        "open_new_debtor",
+        "fill_debtor",
+        "save_debtor",
+        "close_editor Northstar Office GmbH",
+        "search_addresses Northstar Office GmbH",
+        "pick_address 1 CUST000001",
+        "order_addresses",
+    ]
+
+
+def test_a_missing_payment_method_is_created_in_a_fresh_debtor_editor(flow, creating):
+    creating.methods = [["Pay Cash"], ["Pay Cash", "Bank Transfer"]]
+
+    flow.debtor()
+
+    assert creating.calls[2:7] == [
+        "open_new_debtor",
+        "close_new_debtor",
+        "create_payment_method Bank Transfer Credit transfer",
+        "open_new_debtor",
+        "fill_debtor",
+    ]
+
+
+def test_a_payment_method_not_offered_after_saving_it_stops(flow, creating):
+    creating.methods = [["Pay Cash"], ["Pay Cash"]]
+
+    with pytest.raises(StepFailed, match="'Bank Transfer' was saved but is not offered"):
+        flow.debtor()
+    assert "fill_debtor" not in creating.calls
+
+
+def test_fakturamas_duplicate_warning_stops_for_review_before_save(flow, creating):
+    creating.duplicate = True
+
+    with pytest.raises(ManualReview, match="Fakturama warns: There is already a contact"):
+        flow.debtor()
+    assert "save_debtor" not in creating.calls
+
+
+def test_a_field_that_did_not_take_its_value_stops_before_save(flow, creating):
+    creating.debtor["Net or Gross"] = "---"
+
+    with pytest.raises(StepFailed, match="'Net or Gross': '---'.* before Save"):
+        flow.debtor()
+    assert "save_debtor" not in creating.calls
+
+
+def test_a_dropped_email_is_a_warning(flow, creating, order):
+    creating.saved_debtor = debtor_fields(order) | {EMAIL: ""}
+
+    flow.debtor()
+
+    assert flow.warnings == ["Fakturama dropped the e-mail 'marta.klein@example.test' on Save"]
+
+
+def test_any_other_change_on_save_stops(flow, creating, order):
+    creating.saved_debtor = debtor_fields(order) | {"Payment": ""}
+
+    with pytest.raises(StepFailed, match="'Payment': ''.* after Save"):
+        flow.debtor()
+
+
+def test_a_saved_debtor_the_selector_does_not_find_stops(flow, creating):
+    creating.searches = [[OTHER], [OTHER]]
+
+    with pytest.raises(StepFailed, match="saved Debtor is not in the address selector"):
+        flow.debtor()
+
+
+def test_wrong_addresses_on_a_new_debtor_are_a_failure_not_a_review(flow, creating, order):
+    creating.addresses["Delivery addr."] = tab_text(order.billing)
+
+    with pytest.raises(StepFailed, match="addresses differ from the image"):
+        flow.debtor()
+
+
+def test_fakturamas_duplicate_warning_on_save_also_stops_for_review(flow, creating):
+    creating.duplicate_on_save = True
+
+    with pytest.raises(ManualReview, match="Fakturama warns: There is already a contact"):
+        flow.debtor()
+
+
+def test_one_address_for_both_roles_stays_on_the_main_address(order):
+    order.delivery = order.billing
+
+    fields = debtor_fields(order)
+
+    assert fields["Main address: address type"] == "Invoice addr.,Delivery addr."
+    assert not any(field.startswith("additional address") for field in fields)

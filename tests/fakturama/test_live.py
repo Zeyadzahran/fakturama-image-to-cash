@@ -8,10 +8,13 @@ import win32api
 import win32con
 import win32gui
 
-from image_to_cash.errors import UIFailed
+from image_to_cash.errors import ManualReview, UIFailed
 from image_to_cash.fakturama.app import WM_INPUTLANGCHANGEREQUEST, connect, keyboard_language
 from image_to_cash.fakturama.controls import field_after_label, find, wait_until
 from image_to_cash.fakturama.grids import DOCUMENTS, ITEMS
+from image_to_cash.fakturama.screens import Screens, grid_pane
+from image_to_cash.flow import Flow
+from image_to_cash.order.checks import PAYMENT_CODES
 
 pytestmark = pytest.mark.live
 
@@ -49,8 +52,9 @@ def new_order(app):
 
 def discard(app, title="New Order"):
     """Close an editor a test changed: untick it in Save Parts, then OK (saves nothing)."""
+    app.show(title)
     app.keys("^w")
-    parts = wait_until(app.dialogs, 3, "Save Parts")[0]
+    parts = wait_until(app.dialogs, 5, "Save Parts")[0]
     find(parts, title, "ListItem").iface_selection_item.Select()
     app.keys(" ")  # UIA cannot read the tick; Space clears it, as seen on screen
     find(parts, "OK", "Button").invoke()
@@ -80,13 +84,16 @@ def test_type_and_paste_with_read_back(app):
 
 def documents(app):
     """The Documents view showing all Orders: (the view, its grid pane)."""
-    view = find(app.main(), "Documents", "Tab")
     app.front()
+    # Another view (terms of payment) may be in front of Documents in the same panel.
+    app.click(find(app.main(), "Documents", "Text"))
+    view = wait_until(
+        lambda: app.main().descendants(title="Documents", control_type="Tab"), 5, "Documents"
+    )[0]
     app.click(find(view, "Orders", "TreeItem"))
-    # The grid is the one big pane with no children: UIA sees no rows or cells in it.
-    panes = [pane for pane in view.descendants(control_type="Pane") if not pane.children()]
-    grid = max(panes, key=lambda pane: pane.rectangle().height())
-    return view, grid
+    # A search left by a stopped run would hide orders.
+    app.set_text(find(view, None, "Edit"), "", commit="")
+    return view, grid_pane(view)
 
 
 def test_read_every_order_in_documents(app):
@@ -115,6 +122,9 @@ def test_an_empty_search_result_is_read_without_copying(app):
 
 def test_edit_an_items_cell_then_discard_it(app):
     _view, grid = documents(app)
+    # An earlier read may have scrolled the grid down.
+    app.click_at(app.grid(grid).point(0, "Document"))
+    app.keys("^{HOME}")
     app.click_at(app.grid(grid).point(0, "Document"), double=True)
     order = app.editor("PO000001", timeout=10)
     items = max(
@@ -143,3 +153,94 @@ def test_save_a_throwaway_order_with_proof(app):
     _view, grid = documents(app)
     rows = app.read_rows(grid, DOCUMENTS, "Document")
     assert [row["Document"] for row in rows if row["Cust.Ref."] == reference] == [title]
+
+
+def test_find_documents_by_reference(app):
+    screens = Screens(app)
+
+    found = screens.find_documents("WEB-2026-0714-A17")
+
+    assert [row["Document"] for row in found["Orders"]] == ["PO000001"]
+    assert found["Invoices"] == []
+    assert screens.find_documents("NO-SUCH-REFERENCE") == {"Orders": [], "Invoices": []}
+    assert app.dialogs() == []
+
+
+def test_fill_the_order_header(app, order):
+    screens = Screens(app)
+
+    number = screens.new_order()
+    try:
+        screens.fill_order_header(order.order_date, order.reference)
+        header = screens.read_order_header()
+    finally:
+        discard(app)
+
+    assert header == {
+        "No.": number,
+        "Date": "Jul 14, 2026",
+        "Cust.Ref.": "WEB-2026-0714-A17",
+        "Price mode": "Net",
+        "VAT": "With VAT",
+    }
+
+
+def close_order(app, screens):
+    """Leave Fakturama clean after a test: no selector, no New Order, nothing saved."""
+    if screens.selectors():
+        screens.cancel_selector()
+    if "*New Order" in app.tabs():
+        discard(app)
+    elif "New Order" in app.tabs():
+        app.show("New Order")
+        app.close_editor("New Order")
+
+
+def test_a_debtor_with_another_delivery_address_stops_for_review(app, order, tmp_path):
+    # The workspace's CUST000001 is Northstar Office GmbH, Marta Klein, with one address.
+    screens = Screens(app)
+    screens.new_order()
+    try:
+        with pytest.raises(ManualReview) as stop:
+            Flow(screens, order, tmp_path).debtor()
+    finally:
+        close_order(app, screens)
+
+    assert "addresses differ from the image" in stop.value.reason
+    assert (tmp_path / "01-debtor.png").exists()
+
+
+def test_create_a_debtor_and_its_payment_method_then_reuse_it(app, order, tmp_path, monkeypatch):
+    # Saves one Debtor and one payment method in the test workspace on every run.
+    stamp = time.strftime("%H%M%S")
+    company = f"Test Debtor {stamp} GmbH"
+    order = order.model_copy(
+        update={
+            "company": company,
+            "billing": order.billing.model_copy(update={"name": company}),
+            # A new person: the same name and street as a saved contact opens a warning.
+            "last_name": f"Klein{stamp}",
+            "payment_method": f"Test Payment {stamp}",
+        }
+    )
+    monkeypatch.setitem(PAYMENT_CODES, order.payment_method, "Credit transfer")
+    screens = Screens(app)
+
+    flow = Flow(screens, order, tmp_path / "create")
+    screens.new_order()
+    try:
+        flow.debtor()
+    finally:
+        close_order(app, screens)
+    assert flow.warnings == ["Fakturama dropped the e-mail 'marta.klein@example.test' on Save"]
+
+    def no_create():
+        raise AssertionError("a second Debtor was started")
+
+    monkeypatch.setattr(screens, "open_new_debtor", no_create)
+    screens.new_order()
+    try:
+        Flow(screens, order, tmp_path / "reuse").debtor()
+    finally:
+        close_order(app, screens)
+    app.preflight()
