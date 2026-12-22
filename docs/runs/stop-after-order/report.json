@@ -1,0 +1,35 @@
+{
+  "status": "failed",
+  "exit_code": 1,
+  "seconds": 194.31200000000536,
+  "step": "Invoice",
+  "reason": "stopped on purpose after Save Order, to show the resume",
+  "order_no": "PO000002",
+  "invoice_no": null,
+  "warnings": [],
+  "screenshots": [
+    "01-documents-check.png",
+    "02-order-header.png",
+    "03-debtor.png",
+    "04-product-mat-desk-02.png",
+    "05-line-1.png",
+    "06-product-lmp-led-03.png",
+    "07-vat.png",
+    "08-create-product-lmp-led-03.png",
+    "09-line-2.png",
+    "10-order-totals.png",
+    "11-save-order.png"
+  ],
+  "order": {
+    "reference": "WEB-2026-0802-B04",
+    "order date": "2026-08-02",
+    "customer": "Northstar Office GmbH, Marta Klein",
+    "lines": "3 x MAT-DESK-02, 4 x LMP-LED-03",
+    "net": "340.00",
+    "VAT": "63.82",
+    "order discount": "5%",
+    "shipping": "12.90",
+    "gross": "399.72",
+    "payment": "Bank Transfer, PAID on 2026-08-05"
+  }
+}

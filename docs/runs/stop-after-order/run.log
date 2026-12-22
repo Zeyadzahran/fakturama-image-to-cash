@@ -1,0 +1,29 @@
+2026-12-23 00:38:09,979 INFO    Read shipping_order.png: WEB-2026-0802-B04, 2 lines, 399.72 gross
+2026-12-23 00:38:09,979 INFO    Documents check: start
+2026-12-23 00:38:39,228 INFO    Documents check: done in 29.2 s
+2026-12-23 00:38:39,564 INFO    No document has the reference WEB-2026-0802-B04: a fresh start
+2026-12-23 00:38:39,564 INFO    Order header: start
+2026-12-23 00:38:51,765 INFO    Order header: done in 12.2 s
+2026-12-23 00:38:52,097 INFO    Debtor: start
+2026-12-23 00:39:01,239 INFO    Selecting the Debtor Northstar Office GmbH
+2026-12-23 00:39:12,667 INFO    Debtor: done in 20.6 s
+2026-12-23 00:39:12,996 INFO    Product MAT-DESK-02: start
+2026-12-23 00:39:20,794 INFO    MAT-DESK-02 exists: reusing it
+2026-12-23 00:39:20,795 INFO    Product MAT-DESK-02: done in 7.8 s
+2026-12-23 00:39:21,158 INFO    Line 1: start
+2026-12-23 00:39:30,120 INFO    Line 1: done in 9.0 s
+2026-12-23 00:39:30,488 INFO    Product LMP-LED-03: start
+2026-12-23 00:39:45,714 INFO    LMP-LED-03 does not exist: creating it
+2026-12-23 00:39:45,714 INFO    Product LMP-LED-03: done in 15.2 s
+2026-12-23 00:39:46,058 INFO    VAT: start
+2026-12-23 00:40:01,149 INFO    VAT 19% exists: reusing it
+2026-12-23 00:40:01,149 INFO    VAT: done in 15.1 s
+2026-12-23 00:40:01,542 INFO    Create product LMP-LED-03: start
+2026-12-23 00:40:23,568 INFO    Create product LMP-LED-03: done in 22.0 s
+2026-12-23 00:40:23,885 INFO    Line 2: start
+2026-12-23 00:40:33,252 INFO    Line 2: done in 9.4 s
+2026-12-23 00:40:33,581 INFO    Order totals: start
+2026-12-23 00:40:46,615 INFO    Order totals: done in 13.0 s
+2026-12-23 00:40:46,942 INFO    Save Order: start
+2026-12-23 00:41:11,841 INFO    Save Order: done in 24.9 s
+2026-12-23 00:41:12,164 ERROR   Failed at Invoice: stopped on purpose after Save Order, to show the resume (see runs\20261223-003757-shipping_order)

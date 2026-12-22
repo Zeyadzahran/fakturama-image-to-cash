@@ -1,0 +1,9 @@
+2026-12-23 00:41:26,382 INFO    Read shipping_order.png: WEB-2026-0802-B04, 2 lines, 399.72 gross
+2026-12-23 00:41:26,382 INFO    Documents check: start
+2026-12-23 00:41:47,778 INFO    Documents check: done in 21.4 s
+2026-12-23 00:41:48,085 INFO    PO000002 exists without an Invoice: the run resumes at the Invoice
+2026-12-23 00:41:48,085 INFO    Order check: start
+2026-12-23 00:42:41,338 INFO    Order check: done in 53.2 s
+2026-12-23 00:42:41,664 INFO    Invoice: start
+2026-12-23 00:43:54,290 INFO    Invoice: done in 72.6 s
+2026-12-23 00:43:54,632 INFO    done: PO000002 and INV000002, in runs\20261223-004115-shipping_order

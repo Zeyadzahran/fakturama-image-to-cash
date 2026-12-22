@@ -1,0 +1,7 @@
+2026-12-23 00:35:33,396 INFO    Read sample_order.png: WEB-2026-0714-A17, 2 lines, 678.30 gross
+2026-12-23 00:35:33,396 INFO    Documents check: start
+2026-12-23 00:35:48,507 INFO    Documents check: done in 15.1 s
+2026-12-23 00:35:48,833 INFO    PO000001 and INV000001 exist: the run only checks them
+2026-12-23 00:35:48,833 INFO    Done check: start
+2026-12-23 00:37:23,098 INFO    Done check: done in 94.3 s
+2026-12-23 00:37:23,443 INFO    already done: PO000001 and INV000001, in runs\20261223-003521-sample_order

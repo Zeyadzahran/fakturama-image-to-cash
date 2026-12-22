@@ -1,0 +1,39 @@
+2026-12-23 00:27:45,498 INFO    Read sample_order.png: WEB-2026-0714-A17, 2 lines, 678.30 gross
+2026-12-23 00:27:45,498 INFO    Documents check: start
+2026-12-23 00:28:10,511 INFO    Documents check: done in 25.0 s
+2026-12-23 00:28:10,871 INFO    No document has the reference WEB-2026-0714-A17: a fresh start
+2026-12-23 00:28:10,871 INFO    Order header: start
+2026-12-23 00:28:24,234 INFO    Order header: done in 13.4 s
+2026-12-23 00:28:24,590 INFO    Debtor: start
+2026-12-23 00:28:41,432 INFO    No Debtor matches Northstar Office GmbH: creating it
+2026-12-23 00:28:46,658 INFO    Payment method Bank Transfer does not exist: creating it
+2026-12-23 00:30:17,026 WARNING Fakturama dropped the e-mail 'marta.klein@example.test' on Save
+2026-12-23 00:30:29,349 INFO    Selecting the Debtor Northstar Office GmbH
+2026-12-23 00:30:41,807 INFO    Debtor: done in 137.2 s
+2026-12-23 00:30:42,222 INFO    Product CHR-ERG-01: start
+2026-12-23 00:30:59,047 INFO    CHR-ERG-01 does not exist: creating it
+2026-12-23 00:30:59,047 INFO    Product CHR-ERG-01: done in 16.8 s
+2026-12-23 00:30:59,387 INFO    VAT: start
+2026-12-23 00:31:15,378 INFO    VAT 19% does not exist: creating it
+2026-12-23 00:31:43,526 INFO    VAT: done in 44.1 s
+2026-12-23 00:31:43,873 INFO    Create product CHR-ERG-01: start
+2026-12-23 00:32:05,887 INFO    Create product CHR-ERG-01: done in 22.0 s
+2026-12-23 00:32:06,291 INFO    Line 1: start
+2026-12-23 00:32:30,915 INFO    Line 1: done in 24.6 s
+2026-12-23 00:32:31,251 INFO    Product MAT-DESK-02: start
+2026-12-23 00:32:46,942 INFO    MAT-DESK-02 does not exist: creating it
+2026-12-23 00:32:46,942 INFO    Product MAT-DESK-02: done in 15.7 s
+2026-12-23 00:32:47,292 INFO    VAT: start
+2026-12-23 00:33:01,753 INFO    VAT 19% exists: reusing it
+2026-12-23 00:33:01,753 INFO    VAT: done in 14.5 s
+2026-12-23 00:33:02,072 INFO    Create product MAT-DESK-02: start
+2026-12-23 00:33:23,750 INFO    Create product MAT-DESK-02: done in 21.7 s
+2026-12-23 00:33:24,110 INFO    Line 2: start
+2026-12-23 00:33:33,094 INFO    Line 2: done in 9.0 s
+2026-12-23 00:33:33,427 INFO    Order totals: start
+2026-12-23 00:33:42,342 INFO    Order totals: done in 8.9 s
+2026-12-23 00:33:42,700 INFO    Save Order: start
+2026-12-23 00:34:04,678 INFO    Save Order: done in 22.0 s
+2026-12-23 00:34:05,003 INFO    Invoice: start
+2026-12-23 00:35:17,170 INFO    Invoice: done in 72.2 s
+2026-12-23 00:35:17,505 INFO    done: PO000001 and INV000001, in runs\20261223-002726-sample_order
