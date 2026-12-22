@@ -3,7 +3,7 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from image_to_cash.model import Order
+from image_to_cash.order.model import Order
 
 
 def test_sample_order_loads_money_as_exact_decimals(order):

@@ -3,7 +3,8 @@ from decimal import Decimal
 import pytest
 
 from image_to_cash.errors import ManualReview
-from image_to_cash.model import Item, check, gross_price
+from image_to_cash.order.checks import check, gross_price
+from image_to_cash.order.model import Item
 
 
 def test_sample_order_passes_every_check(order):

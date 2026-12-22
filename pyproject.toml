@@ -4,7 +4,11 @@ version = "0.1.0"
 description = "Turn one order image into a saved Order and a linked, paid Invoice in Fakturama."
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "google-genai>=3.12.0",
+    "httpx2>=2.18.1",
     "pydantic>=2.10",
+    "python-dotenv>=1.2.4",
+    "rapidocr-onnxruntime>=1.4.4",
 ]
 
 [dependency-groups]
