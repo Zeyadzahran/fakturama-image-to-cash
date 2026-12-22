@@ -108,6 +108,5 @@ uv run pytest -m live
 - Fakturama must be on the main screen: on a second screen with another display scale, the click points miss.
 - An order discount printed as an amount, not a percentage, stops for review at "Read the image".
 - Shipping is checked as taxed at the lines' VAT rate, as the tests saw it; an order with shipping and several VAT rates stops for review.
-- `samples/shipping_order.png` is drawn by `scripts/draw_shipping_sample.py` to test the order discount and shipping; the brief's sample has neither.
 
 The design document is [design_document.pdf](design_document.pdf).
