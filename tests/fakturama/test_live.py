@@ -8,11 +8,12 @@ import win32api
 import win32con
 import win32gui
 
-from image_to_cash.errors import UIFailed
+from image_to_cash.errors import ManualReview, UIFailed
 from image_to_cash.fakturama.app import WM_INPUTLANGCHANGEREQUEST, connect, keyboard_language
 from image_to_cash.fakturama.controls import field_after_label, find, wait_until
 from image_to_cash.fakturama.grids import DOCUMENTS, ITEMS
 from image_to_cash.fakturama.screens import Screens, grid_pane
+from image_to_cash.flow import Flow
 
 pytestmark = pytest.mark.live
 
@@ -180,3 +181,27 @@ def test_fill_the_order_header(app, order):
         "Price mode": "Net",
         "VAT": "With VAT",
     }
+
+
+def close_order(app, screens):
+    """Leave Fakturama clean after a test: no selector, no New Order, nothing saved."""
+    if screens.selectors():
+        screens.cancel_selector()
+    if "*New Order" in app.tabs():
+        discard(app)
+    elif "New Order" in app.tabs():
+        app.close_editor("New Order")
+
+
+def test_a_debtor_with_another_delivery_address_stops_for_review(app, order, tmp_path):
+    # The workspace's CUST000001 is Northstar Office GmbH, Marta Klein, with one address.
+    screens = Screens(app)
+    screens.new_order()
+    try:
+        with pytest.raises(ManualReview) as stop:
+            Flow(screens, order, tmp_path).debtor()
+    finally:
+        close_order(app, screens)
+
+    assert "addresses differ from the image" in stop.value.reason
+    assert (tmp_path / "01-debtor.png").exists()

@@ -3,6 +3,30 @@ import pytest
 from image_to_cash.errors import ManualReview, StepFailed, UIFailed
 from image_to_cash.flow import Existing, Flow
 
+NORTHSTAR = {
+    "No.": "CUST000001",
+    "First Name": "Marta",
+    "Name": "Klein",
+    "Company": "Northstar Office GmbH",
+    "ZIP": "10117",
+    "City": "Berlin",
+    "Roles": "BILLING",
+    "Extra 1": "",
+    "Extra 2": "",
+}
+OTHER = NORTHSTAR | {"No.": "CUST000002", "Company": "Acme AG"}
+
+
+def tab_text(address):
+    """An Order address tab as Fakturama shows it."""
+    lines = [
+        "Northstar Office GmbH",
+        "Marta Klein",
+        address.street,
+        f"{address.zip} {address.city}",
+    ]
+    return "\r\n".join(lines)
+
 
 class FakeScreens:
     """Stands in for fakturama.screens.Screens: scripted answers, and a log of every call."""
@@ -12,6 +36,8 @@ class FakeScreens:
         self.screenshot_fails = False
         self.documents = {"Orders": [], "Invoices": []}
         self.header = {}
+        self.searches = []  # rows of the address selector, one list per search
+        self.addresses = {}
 
     def screenshot(self, path):
         self.calls.append("screenshot")
@@ -32,6 +58,17 @@ class FakeScreens:
     def read_order_header(self):
         return dict(self.header)
 
+    def search_addresses(self, company):
+        self.calls.append(f"search_addresses {company}")
+        return self.searches.pop(0)
+
+    def pick_address(self, index, row):
+        self.calls.append(f"pick_address {index} {row['No.']}")
+
+    def order_addresses(self):
+        self.calls.append("order_addresses")
+        return self.addresses
+
     def find_documents(self, reference):
         self.calls.append(f"find_documents {reference}")
         return {
@@ -41,8 +78,13 @@ class FakeScreens:
 
 
 @pytest.fixture
-def screens():
-    return FakeScreens()
+def screens(order):
+    screens = FakeScreens()
+    screens.addresses = {
+        "Invoice addr.": tab_text(order.billing),
+        "Delivery addr.": tab_text(order.delivery),
+    }
+    return screens
 
 
 @pytest.fixture
@@ -130,3 +172,38 @@ def test_a_header_field_that_did_not_take_the_value_stops(flow, screens):
 
     with pytest.raises(StepFailed, match="'Price mode': 'Gross'"):
         flow.order_header()
+
+
+def test_one_exact_debtor_is_selected_and_its_addresses_checked(flow, screens):
+    screens.searches = [[OTHER, NORTHSTAR]]
+
+    flow.debtor()
+
+    assert screens.calls == [
+        "search_addresses Northstar Office GmbH",
+        "pick_address 1 CUST000001",
+        "order_addresses",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("rows", "reason"),
+    [
+        ([NORTHSTAR, NORTHSTAR | {"No.": "CUST000009"}], "2 exact matches"),
+        ([NORTHSTAR | {"ZIP": "10119"}], "exists with different details"),
+    ],
+)
+def test_an_ambiguous_debtor_stops_before_any_pick(flow, screens, rows, reason):
+    screens.searches = [rows]
+
+    with pytest.raises(ManualReview, match=reason):
+        flow.debtor()
+    assert not any(call.startswith("pick_address") for call in screens.calls)
+
+
+def test_a_debtor_with_another_delivery_address_stops_for_review(flow, screens, order):
+    screens.searches = [[NORTHSTAR]]
+    screens.addresses["Delivery addr."] = tab_text(order.billing)
+
+    with pytest.raises(ManualReview, match="addresses differ from the image.*Delivery addr."):
+        flow.debtor()
