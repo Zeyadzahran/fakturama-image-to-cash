@@ -12,8 +12,9 @@ from image_to_cash.order.model import Address
 MAIN_ADDRESS = "Main address"
 SECOND_ADDRESS = "additional address #1"
 ROLES = ("Invoice addr.", "Delivery addr.")
-# The VAT code the brief asks for, as the VAT editor's combo shows it.
-STANDARD_RATE = "S (Standard rate)"
+# The VAT code the brief asks for, as a copied VAT holds it and as the VAT editor shows it.
+STANDARD_CODE = "S"
+STANDARD_RATE = f"{STANDARD_CODE} (Standard rate)"
 
 
 def fakturama_date(day: date) -> str:
@@ -55,6 +56,11 @@ def parse_money(text: str) -> Decimal:
     if not match:
         raise UIFailed(f"not an amount in EUR: {text!r}")
     return Decimal(match[1].replace(",", "")).quantize(CENT, ROUND_HALF_UP)
+
+
+def fakturama_money(amount: Decimal) -> str:
+    """An amount as a money field shows it: €1,234.50."""
+    return f"€{amount:,.2f}"
 
 
 def parse_discount(text: str) -> Decimal:

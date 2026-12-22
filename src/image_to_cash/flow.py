@@ -10,14 +10,18 @@ from image_to_cash.fakturama.formats import (
     MAIN_ADDRESS,
     ROLES,
     SECOND_ADDRESS,
+    STANDARD_CODE,
     STANDARD_RATE,
     address_matches,
     fakturama_date,
+    gross_price,
+    parse_money,
+    parse_vat,
     vat_name,
 )
 from image_to_cash.order.checks import PAYMENT_CODES
 from image_to_cash.order.matching import match_exact
-from image_to_cash.order.model import Order
+from image_to_cash.order.model import Item, Order
 
 # Fakturama's own words for the header the brief asks for: net prices, VAT added.
 HEADER_MODES = {"Price mode": "Net", "VAT": "With VAT"}
@@ -168,6 +172,42 @@ class Flow:
             shown[EMAIL] = expected[EMAIL]
         compare_debtor(shown, expected, "after Save")
         self.screens.close_editor(title)
+
+    def product(self, item: Item) -> None:
+        """Make sure one product with the line's SKU exists: reuse it, or create it (VAT first).
+
+        A reused product with another VAT stops for review; another price is only a warning,
+        because the line gets the image's price.
+        """
+        name = f"Product {item.sku}"
+        gross = gross_price(item.unit_net, item.vat_pct)
+        with self.step(name):
+            products = self.screens.find_products(item.sku)
+        created = not products
+        if created:
+            # Its own step, with its own screenshot on a stop.
+            vat = self.vat(item.vat_pct)
+        with self.step(name):
+            if created:
+                self.screens.create_product(item.sku, item.description, gross, vat)
+                products = self.screens.find_products(item.sku)
+                if not products:
+                    raise StepFailed(name, "the saved product is not in the Products list")
+            # On a product the bot just made, a difference is its own failure.
+            stop = StepFailed if created else ManualReview
+            if len(products) > 1:
+                raise stop(name, f"{len(products)} products have the Item No. {item.sku}")
+            product = products[0]
+            vat = parse_vat(product["VAT"])
+            if vat.rate != item.vat_pct or vat.code != STANDARD_CODE:
+                raise stop(name, f"the product has the VAT {vat.name!r} ({vat.rate}%, {vat.code})")
+            if (price := parse_money(product["Price"])) != gross:
+                if created:
+                    raise StepFailed(name, f"the saved product has the price {price}")
+                self.warnings.append(
+                    f"{item.sku} costs {price} gross in Fakturama, not {gross}; the line gets "
+                    f"the image's net price {item.unit_net}"
+                )
 
     def vat(self, rate: Decimal) -> str:
         """Find or create the VAT for a rate and return its Description, which the product

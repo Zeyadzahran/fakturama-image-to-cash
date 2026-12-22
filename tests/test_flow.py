@@ -46,6 +46,7 @@ class FakeScreens:
         self.duplicate = False
         self.duplicate_on_save = False
         self.vats = []  # what the VATs list shows for a name, one list per search
+        self.products = []  # what the Products list shows for a SKU, one list per search
 
     def screenshot(self, path):
         self.calls.append("screenshot")
@@ -117,6 +118,13 @@ class FakeScreens:
 
     def create_vat(self, name, rate):
         self.calls.append(f"create_vat {name} {rate}")
+
+    def find_products(self, sku):
+        self.calls.append(f"find_products {sku}")
+        return [dict(row) for row in self.products.pop(0)]
+
+    def create_product(self, sku, name, gross, vat):
+        self.calls.append(f"create_product {sku} {name} {gross} {vat}")
 
     def find_documents(self, reference):
         self.calls.append(f"find_documents {reference}")
@@ -410,3 +418,78 @@ def test_a_saved_vat_that_is_not_listed_fails(flow, screens):
 
     with pytest.raises(StepFailed, match="not in the VATs list"):
         flow.vat(Decimal("19"))
+
+
+def copied_vat(rate, code="S", name="VAT 19%"):
+    """A VAT as a copied product row holds it."""
+    return f"VAT taxValue: [{rate}] code: [{code}] description: [{name}] name: [{name}]"
+
+
+CHAIR = {
+    "Item No.": "CHR-ERG-01",
+    "Name": "Ergonomic Desk Chair",
+    "Description": "Ergonomic Desk Chair",
+    "Stock": "",
+    "Price": "297.5",
+    "VAT": copied_vat("0.19"),
+}
+
+
+def test_an_existing_product_is_reused(flow, screens, order):
+    screens.products = [[CHAIR]]
+
+    flow.product(order.items[0])
+
+    assert screens.calls == ["find_products CHR-ERG-01"]
+    assert flow.warnings == []
+
+
+def test_a_product_with_another_price_is_reused_with_a_warning(flow, screens, order):
+    screens.products = [[CHAIR | {"Price": "300.0"}]]
+
+    flow.product(order.items[0])
+
+    assert flow.warnings == [
+        "CHR-ERG-01 costs 300.00 gross in Fakturama, not 297.50; the line gets the image's net "
+        "price 250.00"
+    ]
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        [CHAIR, CHAIR],
+        [CHAIR | {"VAT": copied_vat("0.0", "E", "Tax-free")}],
+        [CHAIR | {"VAT": copied_vat("0.19", "E")}],
+    ],
+)
+def test_a_product_with_another_vat_or_twice_stops_for_review(flow, screens, order, shown):
+    screens.products = [shown]
+
+    with pytest.raises(ManualReview):
+        flow.product(order.items[0])
+    assert "create_product" not in " ".join(screens.calls)
+
+
+def test_a_missing_product_gets_its_vat_first_and_is_found_again(flow, screens, order):
+    screens.products = [[], [CHAIR]]
+    screens.vats = [[VAT_19]]
+
+    flow.product(order.items[0])
+
+    assert screens.calls == [
+        "find_products CHR-ERG-01",
+        "find_vats VAT 19%",
+        "create_product CHR-ERG-01 Ergonomic Desk Chair 297.50 VAT 19%",
+        "find_products CHR-ERG-01",
+    ]
+
+
+def test_a_saved_product_that_is_wrong_or_missing_fails(flow, screens, order):
+    screens.products = [[], [CHAIR | {"Price": "297.0"}], [], []]
+    screens.vats = [[VAT_19], [VAT_19]]
+
+    with pytest.raises(StepFailed, match="the saved product has the price 297.0"):
+        flow.product(order.items[0])
+    with pytest.raises(StepFailed, match="not in the Products list"):
+        flow.product(order.items[0])

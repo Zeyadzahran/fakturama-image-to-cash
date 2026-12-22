@@ -22,8 +22,10 @@ from image_to_cash.fakturama.formats import (
     SECOND_ADDRESS,
     STANDARD_RATE,
     fakturama_date,
+    fakturama_money,
+    parse_money,
 )
-from image_to_cash.fakturama.grids import ADDRESSES, DOCUMENTS, VATS, parse_row
+from image_to_cash.fakturama.grids import ADDRESSES, DOCUMENTS, PRODUCTS, VATS, parse_row
 from image_to_cash.order.model import Address, Order
 
 NEW_ORDER = "New Order"
@@ -32,6 +34,7 @@ ADDRESS_TABS = ("Invoice addr.", "Delivery addr.")
 NEW_DEBTOR = "New Debtor"
 NEW_PAYMENT = "New Term of Payment"
 NEW_VAT = "New TAX Rate"
+NEW_PRODUCT = "New product"
 
 # A new payment method gets no cash discount and no payment days.
 PAYMENT_TERMS = {"Cash discount": "0%", "Discount Days": "0", "Net Days": "0"}
@@ -116,6 +119,43 @@ class Screens:
         if read_value(code).strip() != STANDARD_RATE:
             app.select(code, STANDARD_RATE)
         self.close_editor(app.save(NEW_VAT))
+
+    def find_products(self, sku: str) -> list[dict[str, str]]:
+        """The products whose Item No. is exactly sku, from the Products list.
+
+        The list is used, not the Order's product selector: the selector closes by itself and
+        adds a line as soon as its search leaves one product, which may be another SKU.
+        """
+        app = self.app
+        view = self.open_view("Products")
+        app.set_text(find(view, None, "Edit"), sku, commit="")
+        rows = app.read_rows(grid_pane(view), PRODUCTS, "Item No.")
+        app.set_text(find(self.open_view("Products"), None, "Edit"), "", commit="")
+        return [row for row in rows if row["Item No."] == sku]
+
+    def create_product(self, sku: str, name: str, gross: Decimal, vat: str) -> None:
+        """Save a product: Item No. sku, Name and Description name, the gross price, the VAT
+        (by its Description), and cost price and Stock at zero (brief)."""
+        app = self.app
+        app.front()
+        find(app.main(), "Create a new product", "Button").invoke()
+        editor = app.editor(NEW_PRODUCT)
+        app.set_text(find(editor, "Item Number", "Edit"), sku)
+        app.set_text(find(editor, "Name", "Edit"), name)
+        # Description is a multi-line field: Tab would be typed into it.
+        app.set_text(find(editor, "Description", "Edit"), name, commit="^{TAB}")
+        app.select(find(editor, "VAT", "ComboBox"), vat)
+        # Set after the VAT: changing the VAT keeps the gross price (smoke test), but the price
+        # is read back last either way.
+        app.set_text(field_after_label(editor, "Price (gross)"), f"{gross}", fakturama_money(gross))
+        # Compared as amounts: the cost price shows €0.00 at first and 0 once a price is set.
+        shown = {
+            "cost price (net)": read_value(field_after_label(editor, "cost price (net)")),
+            "Stock": read_value(find(editor, "Stock", "Edit")),
+        }
+        if any(parse_money(value) != 0 for value in shown.values()):
+            raise UIFailed(f"the new product shows {shown}; both must be 0")
+        self.close_editor(app.save(NEW_PRODUCT))
 
     def new_order(self) -> str:
         """Open a New Order and return the No. Fakturama proposes."""
