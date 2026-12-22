@@ -70,6 +70,13 @@ def test_other_currency_stops(order):
         check(order)
 
 
+def test_unmapped_payment_method_stops(order):
+    order.payment_method = "Cheque"
+
+    with pytest.raises(ManualReview, match="'Cheque' has no Fakturama payment code"):
+        check(order)
+
+
 def test_every_problem_is_reported_at_once(order):
     order.net_total = Decimal("575.00")
     order.payment_date = None
