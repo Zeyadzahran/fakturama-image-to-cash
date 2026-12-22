@@ -443,6 +443,15 @@ def test_a_missing_payment_method_is_created_in_a_fresh_debtor_editor(flow, crea
     ]
 
 
+def test_two_payment_methods_with_the_images_name_stop_for_review(flow, creating):
+    creating.methods = [["Bank Transfer", "Pay Cash", "Bank Transfer"]]
+
+    with pytest.raises(ManualReview, match="2 payment methods are 'Bank Transfer'"):
+        flow.debtor()
+    assert "fill_debtor" not in creating.calls
+    assert "create_payment_method" not in " ".join(creating.calls)
+
+
 def test_a_payment_method_not_offered_after_saving_it_stops(flow, creating):
     creating.methods = [["Pay Cash"], ["Pay Cash"]]
 
@@ -551,10 +560,10 @@ def test_an_existing_vat_that_differs_stops_for_review(flow, screens, shown):
     assert screens.shots == ["01-vat.png"]
 
 
-def test_a_saved_vat_that_is_not_listed_fails(flow, screens):
+def test_a_saved_vat_that_is_not_listed_stops_for_review(flow, screens):
     screens.vats = [[], []]
 
-    with pytest.raises(StepFailed, match="not in the VATs list"):
+    with pytest.raises(ManualReview, match="not in the VATs list"):
         flow.vat(Decimal("19"))
 
 
@@ -618,13 +627,19 @@ def test_a_missing_product_gets_its_vat_first_and_is_found_again(flow, screens, 
     ]
 
 
-def test_a_saved_product_that_is_wrong_or_missing_fails(flow, screens, order):
-    screens.products = [[], [CHAIR | {"Price": "297.0"}], [], []]
-    screens.vats = [[VAT_19], [VAT_19]]
+def test_a_saved_product_that_is_wrong_fails(flow, screens, order):
+    screens.products = [[], [CHAIR | {"Price": "297.0"}]]
+    screens.vats = [[VAT_19]]
 
     with pytest.raises(StepFailed, match="the saved product has the price 297.0"):
         flow.product(order.items[0])
-    with pytest.raises(StepFailed, match="not in the Products list"):
+
+
+def test_a_saved_product_that_is_not_listed_stops_for_review(flow, screens, order):
+    screens.products = [[], []]
+    screens.vats = [[VAT_19]]
+
+    with pytest.raises(ManualReview, match="not in the Products list"):
         flow.product(order.items[0])
 
 

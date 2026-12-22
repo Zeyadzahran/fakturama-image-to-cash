@@ -232,7 +232,11 @@ class Flow:
         self.screens.open_new_debtor()
         # The combo lists each method's Description; the bot creates methods with Description
         # equal to the name.
-        if method not in self.screens.debtor_payment_methods():
+        methods = self.screens.debtor_payment_methods()
+        if methods.count(method) > 1:
+            # Several exact payment methods: a person decides which one (brief 2.10.2).
+            raise ManualReview("Debtor", f"{methods.count(method)} payment methods are {method!r}")
+        if method not in methods:
             log.info("Payment method %s does not exist: creating it", method)
             # An open Debtor editor never offers a method saved after it opened (smoke test),
             # so the empty editor is closed and a fresh one opened.
@@ -420,8 +424,9 @@ class Flow:
         with self.step(f"Create product {item.sku}"):
             gross = gross_price(item.unit_net, item.vat_pct)
             self.screens.create_product(item.sku, item.description, gross, vat)
+            # A saved product that is not found again stops for review (brief 3.12).
             if not (products := self.screens.find_products(item.sku)):
-                raise StepFailed(name, "the saved product is not in the Products list")
+                raise ManualReview(name, "the saved product is not in the Products list")
             self.check_product(products, item, created=True)
 
     def check_product(self, products: list[dict[str, str]], item: Item, created: bool) -> None:
@@ -457,8 +462,9 @@ class Flow:
             if created:
                 self.screens.create_vat(name, rate)
                 vats = self.screens.find_vats(name)
+                # Not found again: a review, as for a product (brief 3.12).
                 if not vats:
-                    raise StepFailed("VAT", f"the saved VAT {name!r} is not in the VATs list")
+                    raise ManualReview("VAT", f"the saved VAT {name!r} is not in the VATs list")
             # On a VAT the bot just made, a difference is its own failure.
             stop = StepFailed if created else ManualReview
             if len(vats) > 1:
