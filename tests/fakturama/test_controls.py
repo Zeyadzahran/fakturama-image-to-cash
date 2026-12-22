@@ -203,13 +203,14 @@ class FakeGrid:
         return (100, 200)
 
 
-def fake_rows(monkeypatch, copies, empty=(False,)):
+def fake_rows(monkeypatch, copies, empty=(False,), absence_wait=0):
     """Each Ctrl+C returns the next text in copies; clicks and Down do nothing.
 
     empty: what each picture of the grid shows, in order.
     """
     texts, pictures = iter(copies), iter(empty)
     monkeypatch.setattr("image_to_cash.fakturama.app.EMPTY_RECHECK", 0)
+    monkeypatch.setattr("image_to_cash.fakturama.app.ABSENCE_WAIT", absence_wait)
     monkeypatch.setattr(App, "grid", lambda self, pane: FakeGrid(next(pictures)))
     monkeypatch.setattr(App, "click_at", lambda self, point: None)
     monkeypatch.setattr(App, "keys", lambda self, keys: None)
@@ -243,3 +244,30 @@ def test_read_rows_looks_again_when_the_grid_was_blank_for_a_moment(monkeypatch)
     rows = App(pid=1).read_rows(pane=None, columns=("name", "n"), click_column="name")
 
     assert rows == [{"name": "a", "n": "1"}]
+
+
+def test_rows_that_show_late_are_read_not_taken_for_an_empty_grid(monkeypatch):
+    # Blank for several pictures, as a slow machine shows a list after a search.
+    fake_rows(monkeypatch, ["a\t1", "a\t1"] * 2, empty=(True,) * 5 + (False,), absence_wait=60)
+
+    rows = App(pid=1).read_rows(pane=None, columns=("name", "n"), click_column="name")
+
+    assert rows == [{"name": "a", "n": "1"}]
+
+
+def test_a_grid_counts_as_empty_only_after_the_whole_wait(monkeypatch):
+    clock = iter(range(100))
+    monkeypatch.setattr("image_to_cash.fakturama.app.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("image_to_cash.fakturama.app.time.sleep", lambda seconds: None)
+    pictures = []
+
+    def grid(self, pane):
+        pictures.append(pane)
+        return FakeGrid(True)
+
+    monkeypatch.setattr(App, "grid", grid)
+    monkeypatch.setenv("IMAGE_TO_CASH_SLOW", "2")
+
+    assert App(pid=1).read_rows(pane="pane", columns=("name",), click_column="name") == []
+    # The clock moves one second per picture: 10 s, twice as long on this slow machine.
+    assert len(pictures) == 21

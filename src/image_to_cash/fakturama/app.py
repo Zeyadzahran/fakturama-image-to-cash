@@ -13,7 +13,15 @@ from pywinauto.findwindows import ElementAmbiguousError, ElementNotFoundError
 
 from image_to_cash.errors import UIFailed
 from image_to_cash.fakturama import clipboard
-from image_to_cash.fakturama.controls import combo_items, escape_keys, find, read_value, wait_until
+from image_to_cash.fakturama.controls import (
+    ABSENCE_WAIT,
+    combo_items,
+    escape_keys,
+    find,
+    read_value,
+    slowness,
+    wait_until,
+)
 from image_to_cash.fakturama.grids import Grid, parse_row
 from image_to_cash.fakturama.marks import Box, draw_marks
 
@@ -25,7 +33,8 @@ NOT_DIALOGS = {"SysShadow", "tooltips_class32"}
 US_ENGLISH = "00000409"
 WM_INPUTLANGCHANGEREQUEST = 0x0050
 RELEASE_MODIFIERS = "{VK_SHIFT up}{VK_CONTROL up}{VK_MENU up}"
-EMPTY_RECHECK = 1.5
+# Seconds between two pictures of a grid that looks empty.
+EMPTY_RECHECK = 0.5
 # More rows than any list the bot reads; past it, the copies never repeat and the read stops.
 MAX_ROWS = 200
 SAVE_BUTTON = "Save the current contents"
@@ -252,21 +261,34 @@ class App:
 
         click_column is a header to click in, chosen so the click selects the whole row.
         """
-        grid = self.grid(pane)
-        # Ctrl+C on an empty grid opens an Internal Error, so emptiness comes from the picture.
-        # Right after a search or a click in the tree the grid can be blank for a moment, so an
-        # empty picture counts only if a second one agrees.
-        if grid.is_empty():
-            time.sleep(EMPTY_RECHECK)
-            grid = self.grid(pane)
-            if grid.is_empty():
-                return []
+        grid = self.grid_with_rows(pane)
+        if grid is None:
+            return []
         start = grid.point(0, click_column)
         first, second = self.copy_rows(start), self.copy_rows(start)
         # A click before the grid is ready can copy another list (seen in the address selector).
         if first != second:
             raise UIFailed(f"two reads of the grid differ: {first} and {second}")
         return [parse_row(text, columns) for text in first]
+
+    def grid_with_rows(self, pane: BaseWrapper) -> Grid | None:
+        """The grid once a picture shows a first row; None if it stays empty for ABSENCE_WAIT.
+
+        Ctrl+C on an empty grid opens an Internal Error, so emptiness comes from the picture.
+        Every picture has the grid's known header (Grid.from_image stops otherwise), so the
+        grid is drawn. Right after a search, a click in the tree or a list's first opening, its
+        rows can still be blank, and an empty answer makes the bot create a record: empty
+        counts only when every picture for ABSENCE_WAIT (scaled by IMAGE_TO_CASH_SLOW) agrees.
+        """
+        deadline = time.monotonic() + ABSENCE_WAIT * slowness()
+        grid = self.grid(pane)
+        # At least two pictures, however short the wait.
+        while grid.is_empty():
+            time.sleep(EMPTY_RECHECK)
+            grid = self.grid(pane)
+            if grid.is_empty() and time.monotonic() >= deadline:
+                return None
+        return grid
 
     def copy_rows(self, start: tuple[int, int]) -> list[str]:
         """Copy from the first row down until a copy repeats, which means the last row.

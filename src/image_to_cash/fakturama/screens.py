@@ -9,6 +9,7 @@ from image_to_cash.errors import DuplicateContact, FollowUpExists, UIFailed
 from image_to_cash.fakturama import clipboard
 from image_to_cash.fakturama.app import App
 from image_to_cash.fakturama.controls import (
+    ABSENCE_WAIT,
     combo_items,
     field_after_label,
     find,
@@ -96,20 +97,13 @@ class Screens:
         """
         app = self.app
         view = self.open_view("Documents")
+        lists = self.document_lists(view)
         found = {}
-        for node in sorted(("Orders", "Invoices"), key=lambda node: node == show):
-            # Fakturama shows a list's node only once it holds a document: a new workspace
-            # has neither Orders nor Invoices.
-            try:
-                item = wait_until(
-                    lambda node=node: view.descendants(title=node, control_type="TreeItem"),
-                    2,
-                    f"the {node} list",
-                )[0]
-            except UIFailed:
+        for node in sorted(ICONS, key=lambda node: node == show):
+            if node not in lists:
                 found[node] = []
                 continue
-            app.click(item)
+            app.click(find(view, node, "TreeItem"))
             # The search stays when another list is picked, so it is typed for each list.
             app.set_text(find(view, None, "Edit"), reference, commit="")
             rows = app.read_rows(grid_pane(view), DOCUMENTS, "Document")
@@ -123,6 +117,34 @@ class Screens:
         # The search stays, so the step's screenshot shows the reference's documents.
         self.marks["Documents found"] = grid_pane(view)
         return found
+
+    def document_lists(self, view: BaseWrapper) -> set[str]:
+        """Which of the Orders and Invoices lists the Documents tree shows, once that is proven.
+
+        Fakturama shows a list's node only once it holds a document, so a new workspace has
+        neither. A node that is missing because the tree is still loading would make the bot
+        start a second Order, so a missing node counts only after ABSENCE_WAIT, and only when
+        the tree shows other nodes or the unfiltered Documents list is empty too.
+        """
+
+        def nodes() -> set[str]:
+            return {item.window_text() for item in view.descendants(control_type="TreeItem")}
+
+        try:
+            wait_until(lambda: set(ICONS) <= nodes(), ABSENCE_WAIT, "the Orders and Invoices lists")
+        except UIFailed:
+            pass
+        if shown := nodes():
+            return shown & set(ICONS)
+        # No node at all: either the workspace has no document, or the tree is not drawn yet.
+        app = self.app
+        app.set_text(find(view, None, "Edit"), "", commit="")
+        if rows := app.read_rows(grid_pane(view), DOCUMENTS, "Document"):
+            raise UIFailed(
+                f"Documents lists {len(rows)} documents but its tree shows no list; "
+                "cannot tell whether the order was started"
+            )
+        return set()
 
     def open_document(self, node: str, number: str) -> None:
         """Open the saved Order or Invoice number from its Documents list (Orders, Invoices)."""
