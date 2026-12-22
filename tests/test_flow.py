@@ -817,11 +817,23 @@ def test_the_invoice_is_checked_paid_and_saved_once(flow, ordered):
 
 def test_an_unpaid_order_leaves_paid_clear(flow, ordered, order):
     flow.order = order.model_copy(update={"paid_status": "UNPAID", "payment_date": None})
+    ordered.rows["INV000007"] = {"State": "COMMAND_ERROR"}
 
     invoice_flow(flow).invoice()
 
     assert "set_paid" not in " ".join(ordered.calls)
     assert ordered.editors["INV000007"]["paid"] == "no"
+
+
+@pytest.mark.parametrize(("paid_status", "state"), [("PAID", "COMMAND_ERROR"), ("UNPAID", None)])
+def test_an_invoice_listed_with_another_paid_state_fails(flow, ordered, order, paid_status, state):
+    if paid_status == "UNPAID":
+        flow.order = order.model_copy(update={"paid_status": "UNPAID", "payment_date": None})
+    if state:
+        ordered.rows["INV000007"] = {"State": state}
+
+    with pytest.raises(StepFailed, match=r"\[Invoice\] INV000007 has the state"):
+        invoice_flow(flow).invoice()
 
 
 def test_an_existing_follow_up_stops_for_review(flow, ordered):

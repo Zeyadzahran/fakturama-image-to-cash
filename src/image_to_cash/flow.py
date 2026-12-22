@@ -48,8 +48,9 @@ HEADER_MODES = {"Price mode": "Net", "VAT": "With VAT"}
 # A Debtor with these fields and other details is a near match: a person must decide.
 DEBTOR_KEY = ("Company", "First Name", "Name")
 
-# The State of an open Order, as a Documents row holds it.
+# The State of an open Order and of a paid Invoice, as a Documents row holds it.
 ORDER_OPEN = "COMMAND_ORDER_PENDING"
+INVOICE_PAID = "COMMAND_CHECKED"
 
 log = logging.getLogger("image_to_cash")
 
@@ -389,7 +390,7 @@ class Flow:
         found: dict[str, list[dict[str, str]]] | None = None,
     ) -> None:
         """Documents lists the run's Order, and its Invoice once there is one, for the
-        reference: each once, with the image's total, and the Order with the image's date.
+        reference: each once, with the image's total and state, and the Order with its date.
 
         found is the rows of an earlier search; without it Documents is searched again.
         """
@@ -414,6 +415,10 @@ class Flow:
         # The Order stays open after its Invoice too (brief).
         if row["State"] != ORDER_OPEN:
             raise stop(step, f"{row['Document']} has the state {row['State']}")
+        # The Invoice row shows the image's paid state (brief 5.5).
+        for row in found["Invoices"]:
+            if (row["State"] == INVOICE_PAID) != order.paid:
+                raise stop(step, f"{row['Document']} has the state {row['State']}")
 
     def set_order_values(self, title: str) -> None:
         """Type the order discount and shipping, if the image has them."""
