@@ -147,7 +147,7 @@ Code: `App.front`, `App.grid`.
 
 What showed: Fakturama's "follow-up already exists" warning is a child window of the main window, not a top-level window. My first popup check looked only at top-level windows, and missed it.
 
-Fix: before every key, click and bring-to-front, the bot lists the process's titled windows with Win32 (under a millisecond), and UIA confirms. A dialog the bot did not open stops the run with its title and text. The bot's own selector dialogs are allowed.
+Fix: before every key, click and bring-to-front, the bot lists the process's titled windows with Win32, and UIA confirms. A dialog the bot did not open stops the run with its title and text. The bot's own selector dialogs are allowed.
 
 Code: `App.check_dialogs`.
 
