@@ -27,6 +27,12 @@ NORTHSTAR = {
 }
 OTHER = NORTHSTAR | {"No.": "CUST000002", "Company": "Acme AG"}
 
+# The sample's delivery block names a warehouse; the Order and Invoice show the company.
+LOST_DELIVERY = (
+    "the image's delivery name 'Northstar Office Warehouse' is not on the Order or Invoice: "
+    "they show the company 'Northstar Office GmbH'"
+)
+
 
 def copied_line(item):
     """An Items line as Fakturama copies it, made from the image's line."""
@@ -465,6 +471,26 @@ def test_an_ambiguous_debtor_stops_before_any_pick(flow, screens, rows, reason):
     assert not any(call.startswith("pick_address") for call in screens.calls)
 
 
+def test_a_delivery_name_the_order_cannot_show_is_a_warning(flow, screens):
+    screens.searches = [[NORTHSTAR]]
+
+    flow.debtor()
+    # The Invoice's addresses are checked too; the report still lists the name once.
+    flow.check_addresses("New Invoice", "Invoice", StepFailed)
+
+    assert flow.warnings == [LOST_DELIVERY]
+
+
+def test_address_names_that_are_the_company_give_no_warning(flow, screens, order):
+    delivery = order.delivery.model_copy(update={"name": order.company})
+    flow.order = order.model_copy(update={"delivery": delivery})
+    screens.searches = [[NORTHSTAR]]
+
+    flow.debtor()
+
+    assert flow.warnings == []
+
+
 def test_a_debtor_with_another_delivery_address_stops_for_review(flow, screens, order):
     screens.searches = [[NORTHSTAR]]
     screens.addresses["Delivery addr."] = tab_text(order.billing)
@@ -573,7 +599,10 @@ def test_a_dropped_email_is_a_warning(flow, creating, order):
 
     flow.debtor()
 
-    assert flow.warnings == ["Fakturama dropped the e-mail 'marta.klein@example.test' on Save"]
+    assert flow.warnings == [
+        "Fakturama dropped the e-mail 'marta.klein@example.test' on Save",
+        LOST_DELIVERY,
+    ]
 
 
 def test_any_other_change_on_save_stops(flow, creating, order):
@@ -680,6 +709,17 @@ def test_a_product_with_another_price_is_reused_with_a_warning(flow, screens, or
     ]
 
 
+def test_a_product_with_another_name_is_reused_with_a_warning(flow, screens, order):
+    screens.products = [[CHAIR | {"Name": "Office Chair"}]]
+
+    flow.product(order.items[0])
+
+    assert flow.warnings == [
+        "product CHR-ERG-01 is reused with the name 'Office Chair'; the image says "
+        "'Ergonomic Desk Chair'"
+    ]
+
+
 @pytest.mark.parametrize(
     "shown",
     [
@@ -729,7 +769,8 @@ def test_a_saved_product_that_is_not_listed_stops_for_review(flow, screens, orde
 @pytest.fixture
 def stocked(screens, order):
     """Both products exist with the image's VAT and price; the totals match the image."""
-    screens.products = [[CHAIR], [CHAIR | {"Item No.": "MAT-DESK-02", "Price": "47.6"}]]
+    mat = {"Item No.": "MAT-DESK-02", "Name": "Anti-Fatigue Desk Mat", "Price": "47.6"}
+    screens.products = [[CHAIR], [CHAIR | mat]]
     screens.totals = dict(TOTALS)
     return screens
 
@@ -890,7 +931,8 @@ def test_the_debtors_other_payment_method_is_replaced_on_the_invoice(flow, order
     assert calls.index("set_payment New Invoice Bank Transfer") < calls.index("save New Invoice")
     assert ordered.editors["INV000007"]["Payment"] == "Bank Transfer"
     assert flow.warnings == [
-        "the Debtor pays by 'Pay Cash'; the Invoice is set to the image's 'Bank Transfer'"
+        LOST_DELIVERY,
+        "the Debtor pays by 'Pay Cash'; the Invoice is set to the image's 'Bank Transfer'",
     ]
 
 
@@ -970,7 +1012,8 @@ def test_a_fresh_run_makes_the_order_and_its_paid_invoice(flow, stocked):
         "10-invoice-inv000007.png",
         "11-invoice.png",
     ]
-    assert result == Result("done", "PO000012", "INV000007", [])
+    # The sample's one difference that does not stop the run.
+    assert result == Result("done", "PO000012", "INV000007", [LOST_DELIVERY])
     assert [call for call in stocked.calls if call.startswith(("save", "create"))] == [
         "save New Order",
         "create_invoice PO000012",
@@ -1029,7 +1072,7 @@ def test_a_rerun_after_both_documents_saves_nothing(flow, screens, order):
 
     result = flow.run()
 
-    assert result == Result("already done", "PO000012", "INV000007", [])
+    assert result == Result("already done", "PO000012", "INV000007", [LOST_DELIVERY])
     assert not [call for call in screens.calls if call.startswith(("save", "create", "new"))]
     # Nothing was saved, so the first search's rows are checked instead of a second search.
     assert len([call for call in screens.calls if call.startswith("find_documents")]) == 1

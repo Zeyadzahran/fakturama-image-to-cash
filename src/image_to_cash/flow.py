@@ -19,6 +19,7 @@ from image_to_cash.compare import (
     line_differences,
     lines_problem,
     listed_problem,
+    lost_names,
     paid_problem,
     totals_problem,
 )
@@ -343,7 +344,10 @@ class Flow:
             self.check_product(products, item, created=True)
 
     def check_product(self, products: list[dict[str, str]], item: Item, created: bool) -> None:
-        """The one product with the SKU has the image's VAT and, if the bot made it, price."""
+        """The one product with the SKU has the image's VAT and, if the bot made it, price.
+
+        The line shows the product's name, so a reused product with another name is a warning.
+        """
         name = f"Product {item.sku}"
         gross = gross_price(item.unit_net, item.vat_pct)
         # On a product the bot just made, a difference is its own failure.
@@ -354,6 +358,11 @@ class Flow:
         vat = parse_vat(product["VAT"])
         if vat.rate != item.vat_pct or vat.code != STANDARD_CODE:
             raise stop(name, f"the product has the VAT {vat.name!r} ({vat.rate}%, {vat.code})")
+        if not created and product["Name"] != item.description:
+            self.warn(
+                f"product {item.sku} is reused with the name {product['Name']!r}; "
+                f"the image says {item.description!r}"
+            )
         if (price := parse_money(product["Price"])) != gross:
             if created:
                 raise StepFailed(name, f"the saved product has the price {price}")
@@ -451,6 +460,10 @@ class Flow:
     def check_addresses(self, title: str, step: str, stop: type[RunStopped]) -> None:
         if problem := addresses_problem(title, self.screens.order_addresses(title), self.order):
             raise stop(step, problem)
+        # The same for every document of the run, so the report lists it once.
+        for warning in lost_names(self.order):
+            if warning not in self.warnings:
+                self.warn(warning)
 
     def check_items(self, title: str, step: str, stop: type[RunStopped]) -> None:
         if problem := lines_problem(self.screens.read_lines(title), self.order):

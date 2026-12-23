@@ -59,6 +59,17 @@ def addresses_problem(title: str, shown: dict[str, str], order: Order) -> str | 
     return None
 
 
+def lost_names(order: Order) -> list[str]:
+    """The image's address names the Order and Invoice do not show: their address tabs show
+    the Debtor's one company instead (address_matches does not compare the name)."""
+    return [
+        f"the image's {kind} name {address.name!r} is not on the Order or Invoice: "
+        f"they show the company {order.company!r}"
+        for kind, address in (("billing", order.billing), ("delivery", order.delivery))
+        if address.name != order.company
+    ]
+
+
 def lines_problem(lines: list[dict[str, str]], order: Order) -> str | None:
     """The Items lines are exactly the image's lines, in order."""
     if len(lines) != len(order.items):
