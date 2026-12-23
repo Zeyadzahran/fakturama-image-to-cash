@@ -49,9 +49,9 @@ Six runs on the same new workspace, recorded on 2026-12-23. The stop and resume 
 
 1. When the bot is unsure, it stops and says why. A misread SKU or a second Order looks fine in Fakturama, and someone has to find it later. A stopped run only has to be run again.
 2. Two readers must agree on every value. Gemini follows the layout but can change a character. RapidOCR cannot follow the layout, but it does not invent text.
-3. A row that shows up is believed at once. A missing one makes the bot create a record, so a list must stay empty for 10 seconds, and two reads must agree, before the bot believes it.
+3. A row that shows up is believed at once. An empty list makes the bot create a record, so the bot believes it only after it stays empty for 10 seconds, over at least two reads.
 4. Fakturama is the only record. The bot keeps no state file. A rerun asks Fakturama what exists for the reference and goes on from there, so it never makes a second Order and also sees changes made by hand.
-5. Every typed value, saved document and list row is read again from the screen. Save is pressed once, and counts only when two signs show.
+5. Every typed value, saved document and list row is read again from the screen. Save is pressed once. It counts only when the tab takes the document number and Save turns disabled.
 
 ## Setup
 

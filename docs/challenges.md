@@ -89,7 +89,7 @@ Code: `App.select`.
 
 What showed: the sample's e-mail `marta.klein@example.test` gets a small red marker while typing and is empty after Save. The same address with `.com` is kept. The marker is not readable through UIA.
 
-Fix: the Debtor is read back after Save. A dropped e-mail goes into the report as a warning. The bot cannot fix it, and the brief's own sample uses this address.
+Fix: the Debtor is read back after Save. A dropped e-mail goes into the report as a warning. The bot cannot fix it. The brief's own sample uses this address.
 
 ### 8. A second address that silently changed the first one
 
@@ -163,7 +163,7 @@ Code: `Screens.open_document`, `Screens.close_order_history`.
 
 ### 14. The product selector closes by itself
 
-What showed: the Order's product selector adds a line and closes as soon as its search leaves one product. With one SKU it did not close within 1.8 s, so it is not consistent. Worse, a missing SKU `X-1` would match an existing `X-10` and add the wrong product.
+What showed: the Order's product selector adds a line and closes as soon as its search leaves one product. With one SKU it was still open after 1.8 s, so it does not always close. A missing SKU `X-1` would also match an existing `X-10` and add the wrong product.
 
 Fix: the bot looks the SKU up in Data > Products first, and creates the product if it is missing. Then it pastes the whole SKU into the selector in one go. If the selector stays open, the bot picks the exact row and copies it again before OK. The new line's SKU is checked. This is a deliberate change to brief steps 3.2-3.3.
 
