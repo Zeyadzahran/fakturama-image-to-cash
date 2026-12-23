@@ -5,6 +5,8 @@ It works through Fakturama's own window with Microsoft UI Automation, and checks
 
 Status: on Fakturama 2.2.1 with a new workspace, the brief's sample image became Order PO000001 and paid Invoice INV000001 (€678.30) in one run, exit code 0, in 7 min 51 s.
 
+Demo video, 3 minutes, with the run sped up: [watch on Google Drive](https://drive.google.com/file/d/1g1hwn2A_Mp5D9UZgGx8kitgrwgdGLdxq/view?usp=sharing).
+
 ## The order and the Invoice it became
 
 ![The sample order image beside the saved, paid Invoice](docs/images/order-and-invoice.png)
