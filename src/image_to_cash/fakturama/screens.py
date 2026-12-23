@@ -166,8 +166,29 @@ class Screens:
         app.click_at(grid.point(0, "Document"))
         app.keys("^{HOME}")
         app.click_at(grid.point(found[0], "Document"), double=True)
-        app.editor(number, timeout=10)
+
+        # A customer with earlier Invoices gets a note with their order count; it only has OK.
+        def opened() -> bool:
+            if self.close_order_history():
+                return False
+            try:
+                app.editor(number, timeout=0)
+            except UIFailed:
+                return False
+            return True
+
+        wait_until(opened, 10, f"one {number!r} editor")
+        self.close_order_history()
         app.set_text(find(self.open_view("Documents"), None, "Edit"), "", commit="")
+
+    def close_order_history(self) -> bool:
+        """Press OK on Fakturama's "has already ordered" note, if it is open."""
+        for dialog in self.app.dialogs():
+            texts = " ".join(text.window_text() for text in dialog.descendants(control_type="Text"))
+            if dialog.window_text() == "Information" and "has already ordered" in texts:
+                find(dialog, "OK", "Button").invoke()
+                return True
+        return False
 
     def open_view(self, name: str) -> BaseWrapper:
         """Show a list under Data (Documents, VATs, Products, terms of payment); return its view."""
