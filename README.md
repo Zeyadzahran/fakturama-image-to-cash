@@ -23,7 +23,7 @@ The bot took these two screenshots itself during the clean run. Below each edito
 
 ## Evidence
 
-Six runs on the same new workspace, recorded on 2026-12-23. Each folder has `report.md`, `run.log` and the extraction. Runs that reach Fakturama also have a boxed screenshot of every step.
+Six runs on the same new workspace, recorded on 2026-12-23. The stop and resume runs use `samples/shipping_order.png`, an order with shipping and an order discount. Each folder has `report.md`, `run.log` and the extraction. Runs that reach Fakturama also have a screenshot of every step, with boxes where the bot read fields back.
 
 | Run | What happened | Exit code | Time |
 | --- | --- | --- | --- |
@@ -60,11 +60,16 @@ You need Windows 10 or 11.
 3. Use Fakturama in English. The bot finds controls by their English names.
 4. In File > Preferences > General, set Currency locale to Ireland, so amounts show as `€1,234.50`. A new workspace shows `$`, and any other format stops the run for review.
 5. Install [uv](https://docs.astral.sh/uv/). It installs Python 3.12 for this project.
-6. In this folder:
+6. Install the [Visual C++ runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) if it is missing. The OCR library needs it.
+7. Get the code:
 
 ```powershell
+git clone https://github.com/Zeyadzahran/fakturama-image-to-cash.git
+cd fakturama-image-to-cash
 uv sync
 ```
+
+Before a run, maximize Fakturama on the main screen and close every editor and dialog. The bot types with real keys and clicks, so leave the mouse and keyboard alone while it runs. A clean run takes about 8 minutes. It was tested on a 2560x1440 screen at 125% scale, with Windows set to English (United States).
 
 Run the sample with Gemini's saved answer, which needs no API key. OCR still runs on the image.
 
@@ -79,9 +84,11 @@ Copy-Item .env.example .env
 uv run image-to-cash path\to\order.png
 ```
 
-On a slow machine, set `IMAGE_TO_CASH_SLOW=2` to make every wait twice as long.
+On a slow machine, make every wait twice as long:
 
-Keep Fakturama on the main screen with no editor or dialog open. The bot types with real keys and clicks, so leave the mouse and keyboard alone while it runs.
+```powershell
+$env:IMAGE_TO_CASH_SLOW = "2"
+```
 
 ## Where this differs from the brief
 
@@ -133,7 +140,8 @@ The console, `run.log` and `report.md` name the step and the reason. The step's 
 | Read the image | 1 | No `GEMINI_API_KEY`, Gemini failed, the file is not PNG, JPEG or WebP, or the `--replay` file does not fit the schema | Fix the key, the file or the network, and rerun |
 | Check against OCR | 2 | A value Gemini gave is not in the OCR text | Compare `extraction.json` with the image, correct it, and rerun with `--replay <run folder>/extraction.json` |
 | Read the image | 2 | A value is unreadable, or is not an amount, a date or a percentage | Same as above |
-| Check the numbers | 2 | Lines, VAT or totals do not add up; the currency is not the workspace's; the payment method is not one of the brief's three; a PAID order has no payment date; shipping on an order with several VAT rates | The image itself is inconsistent, or outside what the bot handles |
+| Check the numbers | 2 | Lines, VAT or totals do not add up; the payment method is not one of the brief's three; a PAID order has no payment date; shipping on an order with several VAT rates | The image itself is inconsistent, or outside what the bot handles |
+| Order header | 2 | The workspace shows amounts in another currency or format | Set Currency locale to Ireland and rerun |
 | Documents check | 2 | Several Orders or Invoices have the reference, or an Invoice has no Order | Clean them up in Fakturama by hand |
 | Debtor | 2 | Several Debtors match, a Debtor has the name with other details, or Fakturama warns of a contact with the same name and street | Merge or correct the Debtors in Fakturama |
 | Product, VAT | 2 | Several products have the SKU, the product has another VAT, several VATs have the name, the VAT has another rate or code, or a product or VAT the bot just saved is not found again | Correct the product or VAT in Fakturama |
@@ -159,19 +167,22 @@ Each run gets `runs/<date>-<time>-<image name>/`:
 | `extraction.json` | What Gemini read, as printed on the image |
 | `ocr.txt` | The OCR text the extraction was checked against |
 | `run.log` | Every step with its time, and every decision (reuse, create, stop) with its reason |
-| `01-documents-check.png`, ... | One screenshot per step, with a numbered box around each field the bot read back |
+| `01-documents-check.png`, ... | One screenshot per step. Where the bot read fields back, each has a numbered box. |
 | `report.md`, `report.json` | Outcome, exit code, Order and Invoice numbers, warnings, the image's values, the screenshots |
 
 ### Tests
 
 ```powershell
 uv run pytest
-uv run pytest -m live
 ```
 
-The offline tests take about 11 seconds. They run the whole flow against fake screens, plus the extraction, the checks, the report and the CLI. CI runs them with ruff on Windows for every pull request.
+The offline tests take under 30 seconds. They run the whole flow against fake screens, plus the extraction, the checks, the report and the CLI. CI runs them with ruff on Windows for every pull request.
 
-The live tests drive the real Fakturama: creating and reusing a Debtor, a resume after the Order, an order discount with shipping, and stops for review. They expect the data of the development workspace (the sample's Order, Debtor and products), so they fail on a new workspace.
+The live tests drive the real Fakturama: creating and reusing a Debtor, a resume after the Order, an order discount with shipping, and stops for review. They expect the data of the development workspace (the sample's Order, Debtor and products), so they fail on a new workspace. They take the mouse and keyboard and save records in the open workspace:
+
+```powershell
+uv run pytest -m live
+```
 
 ### Known limits
 
