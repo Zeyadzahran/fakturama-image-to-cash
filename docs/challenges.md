@@ -81,7 +81,7 @@ What showed: early on, a combo item chosen through UIA seemed to be gone after S
 
 What stays true: some items end with a space (`Credit transfer `), and a combo can list the same item twice.
 
-Fix: the bot still picks items with arrow keys, since that is what all the recorded runs use, and reads the combo back after Save. Items are compared without surrounding spaces. If the combo offers the item zero times or more than once, the run stops.
+Fix: the bot still picks items with arrow keys and reads the combo back after Save. Every recorded run used the keys, and three of the seven combos were never tried through UIA. Switching would make `App.select` shorter, but it needs a full live run first. Items are compared without surrounding spaces. If the combo offers the item zero times or more than once, the run stops.
 
 Code: `App.select`.
 
