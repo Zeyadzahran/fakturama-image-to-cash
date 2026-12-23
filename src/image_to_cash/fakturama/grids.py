@@ -95,16 +95,22 @@ class Grid:
         return self.left + (start + end) // 2, self.top + y
 
     def is_empty(self, row: int = 0) -> bool:
-        """True if the row shows only background; decided from the picture, never by copying."""
+        """True if the row shows only background; decided from the picture, never by copying.
+
+        Only the part under the header words counts: columns have fixed widths, so on a wide
+        window the blank space beside them would push a filled row under EMPTY_INK.
+        """
         top = self.row_height * (row + 1)
-        band = self.image.crop((0, top + 3, self.image.width, top + self.row_height - 3))
+        left = min(word.left for word in self.header)
+        right = max(word.right for word in self.header)
+        band = self.image.crop((left, top + 3, right, top + self.row_height - 3))
         return ink(band) < EMPTY_INK
 
 
 # Tall enough for the header row at 100-150 % display scale; rows below it are ignored.
 HEADER_BAND = 60
-# Share of pixels far from the background. Measured: empty rows 0.6 % (column lines), rows
-# with text 5.4 % or more.
+# Share of pixels far from the background, under the header words. Measured on the test
+# pictures: empty rows 0.6-0.7 % (column lines), rows with text 5.8 % or more.
 EMPTY_INK = 0.02
 
 
