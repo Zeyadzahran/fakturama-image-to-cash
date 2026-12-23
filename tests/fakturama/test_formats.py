@@ -129,6 +129,8 @@ def test_a_copied_amount_is_rounded_to_cents():
 def test_document_dates_as_java_prints_them():
     assert parse_document_date("Tue Jul 14 00:00:00 EEST 2026") == date(2026, 7, 14)
     assert parse_document_date("Tue Dec 22 00:00:00 EET 2026") == date(2026, 12, 22)
+    # A zone without a name is printed as an offset.
+    assert parse_document_date("Tue Jul 14 00:00:00 GMT-03:00 2026") == date(2026, 7, 14)
     with pytest.raises(UIFailed, match="not a document date"):
         parse_document_date("Jul 14, 2026")
 

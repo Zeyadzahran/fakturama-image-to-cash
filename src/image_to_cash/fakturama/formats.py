@@ -30,7 +30,7 @@ def fakturama_date(day: date) -> str:
 
 def parse_document_date(text: str) -> date:
     """A Documents row's date, copied as Java prints it: Tue Jul 14 00:00:00 EEST 2026."""
-    match = re.fullmatch(r"\w{3} (\w{3} \d{1,2}) [\d:]{8} \w+ (\d{4})", text)
+    match = re.fullmatch(r"\w{3} (\w{3} \d{1,2}) [\d:]{8} \S+ (\d{4})", text)
     if not match:
         raise UIFailed(f"not a document date: {text!r}")
     return datetime.strptime(f"{match[1]} {match[2]}", "%b %d %Y").date()
