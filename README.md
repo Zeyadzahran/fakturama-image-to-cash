@@ -124,7 +124,7 @@ Each one, with its cause, the fix and the other options I considered, is in [doc
 
 ## If I had 3 more hours
 
-I would do a deeper review and test more orders live, to find the edge cases I have not hit yet. I would also learn more about how Fakturama works inside, and look for better fixes to the problems in [docs/challenges.md](docs/challenges.md).
+I would spend them on a deeper review and more live testing, not on new features. Most of the problems in [docs/challenges.md](docs/challenges.md) showed up only when the bot ran against the real Fakturama, so more runs would find more of them: prices that do not divide evenly, German names, an unpaid order, billing equal to delivery. I would also learn more about how Fakturama works inside, to find better fixes for the problems I worked around. Only after that would I extend it, for example to orders with more lines than the Items table shows.
 
 ## Reference
 
