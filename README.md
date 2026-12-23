@@ -124,7 +124,7 @@ Each one, with its cause, the fix and the other options I considered, is in [doc
 
 ## If I had 3 more hours
 
-I would spend them on testing more, not on new features. Most of the problems in [docs/challenges.md](docs/challenges.md) showed up only in live runs, so more live runs would find more of them. I would run orders the sample does not cover, such as prices that do not divide evenly, German names, an unpaid order and billing equal to delivery, and fix what breaks. Then I would extend it: keep each grid's header between reads to cut the run time, and scroll the Items table so an order can have more lines than the table shows.
+I would do a deeper review and test more orders live, to find the edge cases I have not hit yet. I would also learn more about how Fakturama works inside, and look for better fixes to the problems in [docs/challenges.md](docs/challenges.md).
 
 ## Reference
 
