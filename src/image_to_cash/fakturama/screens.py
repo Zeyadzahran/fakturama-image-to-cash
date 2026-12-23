@@ -440,9 +440,9 @@ class Screens:
         row = app.edit_cell(pane, index, "Qty.", f"{item.quantity}", ITEMS)
         if row["Item No."] != item.sku:
             raise UIFailed(f"line {index + 1} is {row['Item No.']}, not {item.sku}")
-        # The product's own price, unless it differs from the image.
-        if parse_money(row["U.Price"]) != item.unit_net:
-            row = app.edit_cell(pane, index, "U.Price", f"{item.unit_net}", ITEMS)
+        # Typed even when it looks equal: a product saved from a rounded gross price keeps an
+        # unrounded net (9.99 -> 11.89 gross -> 9.9916), which the line multiplies by Qty.
+        row = app.edit_cell(pane, index, "U.Price", f"{item.unit_net}", ITEMS)
         if item.discount_pct:
             row = app.edit_cell(pane, index, "Discount", f"{item.discount_pct}", ITEMS)
         return row

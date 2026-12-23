@@ -1,8 +1,11 @@
+from decimal import ROUND_HALF_UP, Decimal
+
 import pytest
 
 from image_to_cash.errors import UIFailed
 from image_to_cash.fakturama import screens as screens_module
 from image_to_cash.fakturama.screens import Screens
+from image_to_cash.order.model import Item
 
 REFERENCE = "WEB-2026-0714-A17"
 
@@ -105,3 +108,48 @@ def test_only_the_exact_reference_counts(monkeypatch):
     screens, app = documents(monkeypatch, view, [[], [row("PO000001"), longer]])
 
     assert screens.find_documents(REFERENCE)["Orders"] == [row("PO000001")]
+
+
+class ItemsApp:
+    """An Items line whose product keeps the net price its rounded gross price gave."""
+
+    def __init__(self, stored_net):
+        self.qty, self.price = Decimal("1"), stored_net
+        self.typed = []
+
+    def show(self, title):
+        return title
+
+    def edit_cell(self, pane, index, column, text, columns):
+        self.typed.append(column)
+        if column == "Qty.":
+            self.qty = Decimal(text)
+        elif column == "U.Price":
+            self.price = Decimal(text)
+        line = (self.qty * self.price).quantize(Decimal("0.01"), ROUND_HALF_UP)
+        return {
+            "Item No.": "PEN-01",
+            "U.Price": f"EUR {self.price.quantize(Decimal('0.01'), ROUND_HALF_UP)}",
+            "Price": f"EUR {line}",
+        }
+
+
+def test_a_price_that_only_looks_equal_is_typed(monkeypatch):
+    # 9.99 net, saved as 11.89 gross, comes back as 9.9916: shown as 9.99, but 4 x it is 39.97.
+    app = ItemsApp(Decimal("11.89") / Decimal("1.19"))
+    monkeypatch.setattr(screens_module, "items_pane", lambda editor: "items")
+    item = Item(
+        sku="PEN-01",
+        description="Pen",
+        quantity=Decimal("4"),
+        unit="pcs",
+        unit_net=Decimal("9.99"),
+        discount_pct=Decimal("0"),
+        vat_pct=Decimal("19"),
+        line_net=Decimal("39.96"),
+    )
+
+    row = Screens(app).set_line(0, item)
+
+    assert app.typed == ["Qty.", "U.Price"]
+    assert row["Price"] == "EUR 39.96"
