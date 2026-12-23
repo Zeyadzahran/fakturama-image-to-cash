@@ -106,24 +106,17 @@ $env:IMAGE_TO_CASH_SLOW = "2"
 
 ## What Fakturama does, found live
 
-Each problem's cause and the other options I considered are in [docs/challenges.md](docs/challenges.md).
-
 ![How the bot reads a Fakturama table](docs/images/grid-reading.png)
 
-| Behaviour | How the bot handles it |
-| --- | --- |
-| Its grids (NatTable) show UIA nothing but scroll bars: no rows, no cells | The grid is read from a screenshot. OCR finds the column headers. Each row is selected, copied with Ctrl+C as tab-separated text, and the whole list is read twice. |
-| Ctrl+C with no row selected opens a modal "Internal Error" | An empty grid is judged from pictures of its first row over a short wait, never by copying |
-| Down on the last Items row jumps to the first row | Rows are copied until a copy repeats the previous or the first row |
-| The product selector adds a line and closes once its search leaves one product | The SKU is pasted in one go. If the selector stays open, the exact row is picked and copied again before OK. |
-| Typed dates come out scrambled | Dates are pasted |
-| Save fails with "Failed to persist contents of part" while the Delivery address tab is selected | The Invoice address tab is selected again after the addresses are read |
-| A `.test` e-mail address is dropped on Save | Reported as a warning |
-| A typed order discount of 10 shows as `-10%` | Read back as `-10%` |
-| A second follow-up from the same Order opens a warning | The bot answers No and stops for review |
-| Opening a saved document of a customer with an earlier Invoice shows a "has already ordered" note | The bot presses OK, then waits for the editor |
-| A new workspace has no Orders or Invoices list in Documents, and the "common data" section starts closed | A missing list counts as empty only once the Documents tree has loaded; the section is opened before use |
-| An Arabic keyboard layout turns typed text into Arabic letters | Fakturama is switched to an English layout before typing |
+The main things that plain UI Automation could not handle:
+
+- Fakturama's tables show UIA no rows or cells. The bot reads the header with OCR and copies each row with Ctrl+C, as in the diagram above.
+- Ctrl+C on an empty table opens an "Internal Error", so an empty table is judged from the picture.
+- Typed dates come out scrambled, so dates are pasted.
+- The product selector adds a line and closes by itself once its search leaves one product, so the SKU is pasted in one go.
+- Some messages appear only in certain states, such as a warning on a second follow-up or a "has already ordered" note on a rerun.
+
+Each one, with its cause, the fix and the other options I considered, is in [docs/challenges.md](docs/challenges.md).
 
 ## If I had 3 more hours
 
@@ -152,26 +145,11 @@ The console, `run.log` and `report.md` name the step and the reason. The step's 
 | Order check, Done check | 2 | An existing Order or Invoice with the reference differs from the image, or another order uses the reference | Compare it with the image by hand |
 | Any step | 1 | A dialog is open before the step, a field did not take a value, a Save showed no sign of success, or a list did not show what was saved | Look at the step's screenshot and `run.log`, then rerun. The run resumes from what Fakturama has. |
 
-### Exit codes
+### Exit codes and run folder
 
-| Code | Meaning |
-| --- | --- |
-| 0 | The Order and its Invoice are saved, paid if the image says PAID; or a rerun found them already done |
-| 2 | Stopped for review: the image or Fakturama's data needs a person's decision |
-| 1 | Failed: Fakturama did not do what the bot asked, or the bot could not start |
+Exit code 0 means the Order and its Invoice are saved, or a rerun found them already done. 2 means stopped for review: the image or Fakturama's data needs a person's decision. 1 means failed: Fakturama did not do what the bot asked, or the bot could not start.
 
-### Run folder
-
-Each run gets `runs/<date>-<time>-<image name>/`:
-
-| File | What it holds |
-| --- | --- |
-| `image.<ext>` | The order image |
-| `extraction.json` | What Gemini read, as printed on the image |
-| `ocr.txt` | The OCR text the extraction was checked against |
-| `run.log` | Every step with its time, and every decision (reuse, create, stop) with its reason |
-| `01-documents-check.png`, ... | One screenshot per step. Where the bot read fields back, each has a numbered box. |
-| `report.md`, `report.json` | Outcome, exit code, Order and Invoice numbers, warnings, the image's values, the screenshots |
+Each run gets `runs/<date>-<time>-<image name>/` with the image, `extraction.json` (what Gemini read), `ocr.txt`, `run.log` (every step and decision with its reason), one screenshot per step, and `report.md` and `report.json`.
 
 ### Tests
 
@@ -204,21 +182,6 @@ uv run pytest -m live
 - Click points come from live control positions. It was tested with two screens at the same scale. Screens with different scales may shift them.
 - The bot needs an unlocked desktop that nobody else uses during the run.
 
-### Code map
+### Design document
 
-Start at `flow.py`. It holds every step and decision, and never imports pywinauto, so the tests run it with fake screens.
-
-| Path | What it does |
-| --- | --- |
-| `cli.py` | The command: run folder, preflight, extraction, flow, exit code |
-| `flow.py` | The steps in the brief's order, with reuse, create and stop decisions |
-| `compare.py` | What Fakturama shows compared with the image; no screens, each check returns the difference or nothing |
-| `extraction/` | Gemini call, OCR check, parsing the text into an `Order` |
-| `order/` | The `Order` model, the arithmetic checks, exact matching of rows |
-| `fakturama/app.py` | One Fakturama process: keys and clicks only while it is in front, read-back, Save with proof |
-| `fakturama/screens.py` | Each Fakturama screen the flow uses, as one method per action |
-| `fakturama/grids.py` | Reading NatTable grids from a screenshot and the clipboard |
-| `fakturama/controls.py`, `formats.py` | Finding a field by its name or its label; Fakturama's formats for dates, money and VAT |
-| `report.py` | `report.md` and `report.json` |
-
-The design document is [design_document.pdf](design_document.pdf).
+[design_document.pdf](design_document.pdf), written before the build and updated to match the code.
