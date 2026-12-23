@@ -111,7 +111,7 @@ Each problem's cause and the other options I considered are in [docs/challenges.
 | Behaviour | How the bot handles it |
 | --- | --- |
 | Its grids (NatTable) show UIA nothing but scroll bars: no rows, no cells | The grid is read from a screenshot. OCR finds the column headers. Each row is selected, copied with Ctrl+C as tab-separated text, and the whole list is read twice. |
-| Ctrl+C with no row selected opens a modal "Internal Error" | An empty grid is judged from the picture, taken twice, never by copying |
+| Ctrl+C with no row selected opens a modal "Internal Error" | An empty grid is judged from pictures of its first row over a short wait, never by copying |
 | Down on the last Items row jumps to the first row | Rows are copied until a copy repeats the previous or the first row |
 | The product selector adds a line and closes once its search leaves one product | The SKU is pasted in one go. If the selector stays open, the exact row is picked and copied again before OK. |
 | Typed dates come out scrambled | Dates are pasted |
@@ -195,6 +195,8 @@ uv run pytest -m live
 - Two identical rows in a list are read as one, so two identical products or VATs are not seen as "several".
 - Only the brief's three payment methods: Bank Transfer, Credit Card, SEPA Direct Debit.
 - An order discount printed as an amount, not a percentage, stops the run.
+- RapidOCR reads ä, ö, ü as a, o, u and ß as B. A value that matches only without accents passes with a warning, so the OCR check cannot catch an accent Gemini added or dropped.
+- A Debtor has one company name, so a different delivery or billing name on the image is not kept. The report warns about it.
 - The OCR check proves a value is printed somewhere on the image, not where. A short number like `2` is weak proof.
 - Click points come from live control positions. A second screen with another display scale shifts them, so keep Fakturama on the main screen.
 - The bot needs an unlocked desktop that nobody else uses during the run.
