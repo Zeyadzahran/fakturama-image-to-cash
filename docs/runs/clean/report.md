@@ -2,7 +2,7 @@
 
 - Order: PO000001
 - Invoice: INV000001
-- Run time: 471 s
+- Run time: 532 s
 
 ## The image
 
@@ -20,6 +20,7 @@
 ## Warnings
 
 - Fakturama dropped the e-mail 'marta.klein@example.test' on Save
+- the image's delivery name 'Northstar Office Warehouse' is not on the Order or Invoice: they show the company 'Northstar Office GmbH'
 
 ## Screenshots
 

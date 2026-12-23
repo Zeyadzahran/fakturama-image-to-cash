@@ -1,12 +1,14 @@
 {
   "status": "already done",
   "exit_code": 0,
-  "seconds": 122.32799999999406,
+  "seconds": 96.0,
   "step": null,
   "reason": null,
   "order_no": "PO000001",
   "invoice_no": "INV000001",
-  "warnings": [],
+  "warnings": [
+    "the image's delivery name 'Northstar Office Warehouse' is not on the Order or Invoice: they show the company 'Northstar Office GmbH'"
+  ],
   "screenshots": [
     "01-documents-check.png",
     "02-order-po000001.png",

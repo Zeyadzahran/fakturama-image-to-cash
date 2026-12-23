@@ -1,12 +1,14 @@
 {
   "status": "failed",
   "exit_code": 1,
-  "seconds": 194.31200000000536,
+  "seconds": 186.23399999999992,
   "step": "Invoice",
   "reason": "stopped on purpose after Save Order, to show the resume",
   "order_no": "PO000002",
   "invoice_no": null,
-  "warnings": [],
+  "warnings": [
+    "the image's delivery name 'Northstar Office Warehouse' is not on the Order or Invoice: they show the company 'Northstar Office GmbH'"
+  ],
   "screenshots": [
     "01-documents-check.png",
     "02-order-header.png",

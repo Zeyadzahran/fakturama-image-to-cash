@@ -217,9 +217,9 @@ Code: `Screens.document_lists`, `Screens.open_common_data`.
 
 ## Speed
 
-### 19. A clean run takes about 8 minutes
+### 19. A clean run takes about 9 minutes
 
-What showed: a clean run on an empty workspace takes 7 min 51 s. Building the OCR engine took 0.3 s and its first read 4.7 s, against 2.4 s for a read on an engine already used. The grid header is read with OCR dozens of times per run.
+What showed: a clean run on an empty workspace takes 8 to 9 minutes (8 min 52 s in the recorded run). Building the OCR engine took 0.3 s and its first read 4.7 s, against 2.4 s for a read on an engine already used. The grid header is read with OCR dozens of times per run.
 
 Fix so far: the OCR engine is built once per run. OCR of the order image runs while Gemini reads it, which saves about 9 s of a 24 s read.
 

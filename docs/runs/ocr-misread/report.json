@@ -1,7 +1,7 @@
 {
   "status": "review",
   "exit_code": 2,
-  "seconds": 12.531000000002678,
+  "seconds": 12.89100000000326,
   "step": "Check against OCR",
   "reason": "not in the image text: gross_total='EUR 687.30'",
   "order_no": null,

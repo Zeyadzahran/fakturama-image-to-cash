@@ -1,7 +1,7 @@
 {
   "status": "review",
   "exit_code": 2,
-  "seconds": 12.297000000005937,
+  "seconds": 21.078999999997905,
   "step": "Check the numbers",
   "reason": "VAT is 570.00, expected 108.30; net, discount, shipping and VAT make 1140.00, not 678.30",
   "order_no": null,

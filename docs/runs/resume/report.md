@@ -2,7 +2,7 @@
 
 - Order: PO000002
 - Invoice: INV000002
-- Run time: 159 s
+- Run time: 130 s
 
 ## The image
 
@@ -18,6 +18,10 @@
 | shipping | 12.90 |
 | gross | 399.72 |
 | payment | Bank Transfer, PAID on 2026-08-05 |
+
+## Warnings
+
+- the image's delivery name 'Northstar Office Warehouse' is not on the Order or Invoice: they show the company 'Northstar Office GmbH'
 
 ## Screenshots
 

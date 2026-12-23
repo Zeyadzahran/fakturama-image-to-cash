@@ -3,7 +3,7 @@
 A bot that reads one sales order image and saves it in Fakturama as an Order and a linked Invoice, with the payment status from the image.
 It works through Fakturama's own window with Microsoft UI Automation, and checks each step before the next one.
 
-Status: on Fakturama 2.2.1 with a new workspace, the brief's sample image became Order PO000001 and paid Invoice INV000001 (€678.30) in one run, exit code 0, in 7 min 51 s.
+Status: on Fakturama 2.2.1 with a new workspace, the brief's sample image became Order PO000001 and paid Invoice INV000001 (€678.30) in one run, exit code 0, in 8 min 52 s.
 
 Demo video, 3 minutes, with the run sped up: [watch on Google Drive](https://drive.google.com/file/d/1g1hwn2A_Mp5D9UZgGx8kitgrwgdGLdxq/view?usp=sharing).
 
@@ -29,12 +29,12 @@ Six runs on the same new workspace, recorded on 2026-12-23. The stop and resume 
 
 | Run | What happened | Exit code | Time |
 | --- | --- | --- | --- |
-| [Clean run](docs/runs/clean/report.md) | Everything created on the empty workspace; PO000001 and paid INV000001 saved | 0 | 7 min 51 s |
-| [Rerun](docs/runs/rerun/report.md) | Both documents found and checked; nothing saved | 0 | 2 min 2 s |
-| [OCR misread](docs/runs/ocr-misread/report.md) | A replay file edited by hand says gross 687.30. The OCR text has no such value, so the run stops before anything is typed. | 2 | 12 s |
-| [Wrong total](docs/runs/wrong-total/report.md) | A replay file edited by hand has a total that does not add up. The numbers check stops the run before anything is typed. | 2 | 12 s |
-| [Stop after Save Order](docs/runs/stop-after-order/report.md) | A small script stops the bot right after the Order is saved, before the Invoice | 1 | 3 min 14 s |
-| [Resume](docs/runs/resume/report.md) | The rerun finds the Order, checks it, and makes only INV000002 | 0 | 2 min 39 s |
+| [Clean run](docs/runs/clean/report.md) | Everything created on the empty workspace; PO000001 and paid INV000001 saved | 0 | 8 min 52 s |
+| [Rerun](docs/runs/rerun/report.md) | Both documents found and checked; nothing saved | 0 | 1 min 36 s |
+| [OCR misread](docs/runs/ocr-misread/report.md) | A replay file edited by hand says gross 687.30. The OCR text has no such value, so the run stops before anything is typed. | 2 | 13 s |
+| [Wrong total](docs/runs/wrong-total/report.md) | A replay file edited by hand has a total that does not add up. The numbers check stops the run before anything is typed. | 2 | 21 s |
+| [Stop after Save Order](docs/runs/stop-after-order/report.md) | A small script stops the bot right after the Order is saved, before the Invoice | 1 | 3 min 6 s |
+| [Resume](docs/runs/resume/report.md) | The rerun finds the Order, checks it, and makes only INV000002 | 0 | 2 min 10 s |
 
 ## How it works
 
@@ -71,7 +71,7 @@ cd fakturama-image-to-cash
 uv sync
 ```
 
-Before a run, maximize Fakturama and close every editor and dialog. The bot types with real keys and clicks, so leave the mouse and keyboard alone while it runs. A clean run takes about 8 minutes. It was tested with Fakturama maximized on a 1920x1080 screen at 125% scale, with Windows set to English (United States).
+Before a run, maximize Fakturama and close every editor and dialog. The bot types with real keys and clicks, so leave the mouse and keyboard alone while it runs. A clean run takes about 9 minutes. It was tested with Fakturama maximized on a 1920x1080 screen at 125% scale, with Windows set to English (United States).
 
 Run the sample with Gemini's saved answer, which needs no API key. OCR still runs on the image.
 
@@ -121,6 +121,7 @@ Each problem's cause and the other options I considered are in [docs/challenges.
 | A `.test` e-mail address is dropped on Save | Reported as a warning |
 | A typed order discount of 10 shows as `-10%` | Read back as `-10%` |
 | A second follow-up from the same Order opens a warning | The bot answers No and stops for review |
+| Opening a saved document of a customer with an earlier Invoice shows a "has already ordered" note | The bot presses OK, then waits for the editor |
 | A new workspace has no Orders or Invoices list in Documents, and the "common data" section starts closed | A missing list counts as empty only once the Documents tree has loaded; the section is opened before use |
 | An Arabic keyboard layout turns typed text into Arabic letters | Fakturama is switched to an English layout before typing |
 

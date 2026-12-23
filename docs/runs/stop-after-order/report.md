@@ -3,7 +3,7 @@
 - Stopped at: **Invoice**
 - Reason: stopped on purpose after Save Order, to show the resume
 - Order: PO000002
-- Run time: 194 s
+- Run time: 186 s
 
 ## The image
 
@@ -19,6 +19,10 @@
 | shipping | 12.90 |
 | gross | 399.72 |
 | payment | Bank Transfer, PAID on 2026-08-05 |
+
+## Warnings
+
+- the image's delivery name 'Northstar Office Warehouse' is not on the Order or Invoice: they show the company 'Northstar Office GmbH'
 
 ## Screenshots
 
