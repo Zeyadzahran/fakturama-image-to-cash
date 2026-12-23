@@ -29,3 +29,11 @@ class DuplicateContact(UIFailed):
 
 class FollowUpExists(UIFailed):
     """Fakturama warns that the Order already has a follow-up document; a person decides."""
+
+
+class NumberFormat(UIFailed):
+    """Fakturama shows amounts in another format, e.g. 570,00 €; a person changes the setting."""
+
+
+class NotOffered(UIFailed):
+    """A combo offers the wanted item not exactly once, e.g. a missing payment method."""

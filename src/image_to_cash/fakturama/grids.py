@@ -5,6 +5,7 @@ import numpy as np
 from PIL import Image
 
 from image_to_cash.errors import UIFailed
+from image_to_cash.ocr_engine import ocr_engine
 
 # Cells of one copied row, in copy order. Fakturama copies every cell, also those cut off on
 # screen, as tab-separated text; empty cells come as "null".
@@ -15,6 +16,8 @@ ADDRESSES = ("No.", "First Name", "Name", "Company", "ZIP", "City", "Roles", "Ex
 PRODUCTS = ("Item No.", "Name", "Description", "Stock", "Price", "VAT")
 # Standard is true or false; Value is a fraction (0.19). The VAT code is not in the list.
 VATS = ("Standard", "Name", "Description", "Value")
+# The terms of payment list.
+PAYMENTS = ("Standard", "Name", "Description", "Discount", "Disc. Days", "Net Days")
 # Pos. is a row header and is not copied.
 ITEMS = (
     "Qty.",
@@ -30,7 +33,7 @@ ITEMS = (
 
 
 def parse_row(text: str, columns: tuple[str, ...]) -> dict[str, str]:
-    """One copied row as {column: value}; a different number of cells stops the run."""
+    """One copied row as {column: value}."""
     cells = text.rstrip("\r\n").split("\t")
     if len(cells) != len(columns):
         # A changed copy format must stop the run, not shift every value one column.
@@ -92,24 +95,27 @@ class Grid:
         return self.left + (start + end) // 2, self.top + y
 
     def is_empty(self, row: int = 0) -> bool:
-        """True if the row shows only background; decided from the picture, never by copying."""
+        """True if the row shows only background; decided from the picture, never by copying.
+
+        Only the part under the header words counts: columns have fixed widths, so on a wide
+        window the blank space beside them would push a filled row under EMPTY_INK.
+        """
         top = self.row_height * (row + 1)
-        band = self.image.crop((0, top + 3, self.image.width, top + self.row_height - 3))
+        left = min(word.left for word in self.header)
+        right = max(word.right for word in self.header)
+        band = self.image.crop((left, top + 3, right, top + self.row_height - 3))
         return ink(band) < EMPTY_INK
 
 
 # Tall enough for the header row at 100-150 % display scale; rows below it are ignored.
 HEADER_BAND = 60
-# Share of pixels far from the background. Measured: empty rows 0.6 % (column lines), rows
-# with text 5.4 % or more.
+# Share of pixels far from the background, under the header words. Measured on the test
+# pictures: empty rows 0.6-0.7 % (column lines), rows with text 5.8 % or more.
 EMPTY_INK = 0.02
 
 
 def ocr_words(image: Image.Image) -> list[Word]:
-    # Imported here: loading RapidOCR takes seconds, and only grid reads need it.
-    from rapidocr_onnxruntime import RapidOCR
-
-    result, _ = RapidOCR()(np.array(image.convert("RGB")))
+    result, _ = ocr_engine()(np.array(image.convert("RGB")))
     return [
         Word(text, int(box[0][0]), int(box[0][1]), int(box[2][0]), int(box[2][1]))
         for box, text, _score in result or []
@@ -123,6 +129,7 @@ HEADERS = (
     ("No.", "First Name", "Name", "Company", "ZIP", "City"),
     PRODUCTS,
     VATS,
+    PAYMENTS,
     (
         "Pos.",
         "Qty.",

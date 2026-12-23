@@ -1,3 +1,4 @@
+import re
 import time
 from collections import Counter
 from pathlib import Path
@@ -11,20 +12,35 @@ from pywinauto import Desktop, keyboard, mouse
 from pywinauto.base_wrapper import BaseWrapper
 from pywinauto.findwindows import ElementAmbiguousError, ElementNotFoundError
 
-from image_to_cash.errors import UIFailed
+from image_to_cash.errors import NotOffered, UIFailed
 from image_to_cash.fakturama import clipboard
-from image_to_cash.fakturama.controls import combo_items, escape_keys, find, read_value, wait_until
+from image_to_cash.fakturama.controls import (
+    ABSENCE_WAIT,
+    combo_items,
+    escape_keys,
+    find,
+    read_value,
+    slowness,
+    wait_until,
+)
 from image_to_cash.fakturama.grids import Grid, parse_row
+from image_to_cash.fakturama.marks import Box, draw_marks
 
 MAIN_TITLE = r"Fakturama - .*"
 # The SWT class keeps a browser tab titled "Fakturama - ..." from counting as Fakturama.
 MAIN_CLASS = "SWT_Window0"
 # Helper windows Windows adds around the main one; they are not dialogs.
 NOT_DIALOGS = {"SysShadow", "tooltips_class32"}
+# The dialogs the bot opens and works in. Any other window with a title, such as Warning,
+# Internal Error or Duplicate Contact, stops the run before a key or click goes into it.
+SELECTOR = "Select the address"
+PRODUCT_SELECTOR = "Select a product"
+BOT_DIALOGS = {SELECTOR, PRODUCT_SELECTOR}
 US_ENGLISH = "00000409"
 WM_INPUTLANGCHANGEREQUEST = 0x0050
 RELEASE_MODIFIERS = "{VK_SHIFT up}{VK_CONTROL up}{VK_MENU up}"
-EMPTY_RECHECK = 1.5
+# Seconds between two pictures of a grid that looks empty.
+EMPTY_RECHECK = 0.5
 # More rows than any list the bot reads; past it, the copies never repeat and the read stops.
 MAX_ROWS = 200
 SAVE_BUTTON = "Save the current contents"
@@ -94,17 +110,42 @@ class App:
         return [tab.window_text() for tab in self.main().descendants(control_type="TabItem")]
 
     def preflight(self) -> None:
-        """Stop unless Fakturama is in English, with no dialog and no unsaved editor open."""
+        """Stop unless Fakturama is in English, with no dialog and no unsaved or new editor open."""
         main = self.main()
         if not main.descendants(title="Create: New Order", control_type="Button"):
             raise UIFailed("no 'Create: New Order' button; Fakturama must be in English")
         if dialogs := [dialog.window_text() for dialog in self.dialogs()]:
             raise UIFailed(f"close these windows first: {dialogs}")
-        if unsaved := [tab for tab in self.tabs() if tab.startswith("*")]:
+        tabs = self.tabs()
+        # A stopped run can leave a New Order with nothing typed: no *, but a second one breaks
+        # the run.
+        if new := [tab for tab in tabs if tab.lstrip("*").startswith("New ")]:
+            raise UIFailed(f"close these editors first, without saving: {new}")
+        if unsaved := [tab for tab in tabs if tab.startswith("*")]:
             raise UIFailed(f"save or close these editors first: {unsaved}")
 
-    def front(self) -> None:
-        """Bring Fakturama to the front with an English keyboard, or stop."""
+    def check_dialogs(self) -> None:
+        """Stop if Fakturama shows a dialog the bot did not open, and leave it for a person.
+
+        A window with no title is not a dialog: a combo's open list, the address type popup.
+        """
+        # A quick look with Win32 first; UIA, as preflight sees dialogs, has the last word.
+        if not [title for title in titled_windows(self.pid) if title not in BOT_DIALOGS]:
+            return
+        for dialog in self.dialogs():
+            title = dialog.window_text()
+            if title and title not in BOT_DIALOGS:
+                texts = [text.window_text() for text in dialog.descendants(control_type="Text")]
+                message = " ".join(" ".join(texts).split()) or "no text"
+                raise UIFailed(f"Fakturama shows the dialog {title!r}: {message}")
+
+    def front(self, check_dialogs: bool = True) -> None:
+        """Bring Fakturama to the front with an English keyboard, or stop.
+
+        check_dialogs=False is for a screenshot, which must show an open dialog, not stop at it.
+        """
+        if check_dialogs:
+            self.check_dialogs()
         self.main().set_focus()
         wait_until(self.in_front, 3, "Fakturama in front")
         # An Arabic layout turns typed text into Arabic letters and breaks Ctrl+A.
@@ -119,6 +160,7 @@ class App:
 
     def keys(self, keys: str, pause: float = 0.03) -> None:
         """Type pywinauto key syntax, checking before every key that Fakturama is in front."""
+        self.check_dialogs()
         actions = keyboard.parse_keys(keys, with_spaces=True, with_tabs=True, with_newlines=True)
         try:
             for action in actions:
@@ -135,12 +177,14 @@ class App:
         """A real mouse click, only while Fakturama is in front, so it lands on Fakturama."""
         if not self.in_front():
             raise UIFailed(f"another window is in front; did not click {control.window_text()!r}")
+        self.check_dialogs()
         control.click_input(double=double)
 
     def click_at(self, point: tuple[int, int], double: bool = False) -> None:
         """A real mouse click at a screen point (a grid cell), only while Fakturama is in front."""
         if not self.in_front():
             raise UIFailed(f"another window is in front; did not click at {point}")
+        self.check_dialogs()
         (mouse.double_click if double else mouse.click)(coords=point)
 
     def set_text(
@@ -157,10 +201,15 @@ class App:
         commit is Tab, or Ctrl+Tab in a multi-line field where Tab is typed as text.
         """
         expected = text if expected is None else expected
+        problem = ""
         for _attempt in range(2):
             self.click(control)
             # A click that misses (field scrolled away) must not type over another field.
-            wait_until(control.has_keyboard_focus, 1, "the field to take the focus")
+            try:
+                wait_until(control.has_keyboard_focus, 1, "the field to take the focus")
+            except UIFailed as error:
+                problem = str(error)
+                continue
             self.keys("^a")
             if paste:
                 clipboard.put(text)
@@ -175,17 +224,14 @@ class App:
                 )
                 return
             except UIFailed:
-                pass
-        raise UIFailed(f"typed {text!r} but the field shows {read_value(control)!r}")
+                problem = f"typed {text!r} but the field shows {read_value(control)!r}"
+        raise UIFailed(problem)
 
     def select(self, combo: BaseWrapper, text: str) -> None:
-        """Pick the combo item that reads text with real keys, then read the combo back.
-
-        UIA's own select changes what the combo shows, but Fakturama loses it on Save.
-        """
+        """Pick the combo item that reads text with real keys, then read the combo back."""
         items = combo_items(combo)
         if items.count(text) != 1:
-            raise UIFailed(f"{items.count(text)} items {text!r} in the list {items}")
+            raise NotOffered(f"{items.count(text)} items {text!r} in the list {items}")
         self.click(combo)
         # A click that a dialog swallowed opens nothing; then the keys must not be typed.
         wait_until(combo.is_expanded, 1, "the list to open")
@@ -212,7 +258,6 @@ class App:
             raise UIFailed(f"{title!r} has unsaved changes; left open ({dialogs[0].window_text()})")
 
     def copy_row(self) -> str:
-        """Copy the selected grid row (Ctrl+C) and return the copied text."""
         # The marker shows a copy that silently did nothing: the clipboard would still hold it.
         marker = f"image-to-cash marker {time.monotonic_ns()}"
         clipboard.put(marker)
@@ -246,21 +291,34 @@ class App:
 
         click_column is a header to click in, chosen so the click selects the whole row.
         """
-        grid = self.grid(pane)
-        # Ctrl+C on an empty grid opens an Internal Error, so emptiness comes from the picture.
-        # Right after a search or a click in the tree the grid can be blank for a moment, so an
-        # empty picture counts only if a second one agrees.
-        if grid.is_empty():
-            time.sleep(EMPTY_RECHECK)
-            grid = self.grid(pane)
-            if grid.is_empty():
-                return []
+        grid = self.grid_with_rows(pane)
+        if grid is None:
+            return []
         start = grid.point(0, click_column)
         first, second = self.copy_rows(start), self.copy_rows(start)
         # A click before the grid is ready can copy another list (seen in the address selector).
         if first != second:
             raise UIFailed(f"two reads of the grid differ: {first} and {second}")
         return [parse_row(text, columns) for text in first]
+
+    def grid_with_rows(self, pane: BaseWrapper) -> Grid | None:
+        """The grid once a picture shows a first row; None if it stays empty for ABSENCE_WAIT.
+
+        Ctrl+C on an empty grid opens an Internal Error, so emptiness comes from the picture.
+        Every picture has the grid's known header (Grid.from_image stops otherwise), so the
+        grid is drawn. Right after a search, a click in the tree or a list's first opening, its
+        rows can still be blank, and an empty answer makes the bot create a record: empty
+        counts only when every picture for ABSENCE_WAIT agrees.
+        """
+        deadline = time.monotonic() + ABSENCE_WAIT * slowness()
+        grid = self.grid(pane)
+        # At least two pictures, however short the wait.
+        while grid.is_empty():
+            time.sleep(EMPTY_RECHECK)
+            grid = self.grid(pane)
+            if grid.is_empty() and time.monotonic() >= deadline:
+                return None
+        return grid
 
     def copy_rows(self, start: tuple[int, int]) -> list[str]:
         """Copy from the first row down until a copy repeats, which means the last row.
@@ -364,11 +422,37 @@ class App:
         except UIFailed as error:
             return f"(Error view unreadable: {error})"
 
-    def screenshot(self, path: Path) -> None:
+    def screenshot(self, path: Path, marks: list[tuple[Box, str]] = ()) -> None:
+        """Save the main window; marks are screen rectangles to box, with their labels."""
         # all_screens: a second monitor can sit at negative coordinates.
         box = self.main().rectangle()
         image = ImageGrab.grab(bbox=(box.left, box.top, box.right, box.bottom), all_screens=True)
-        image.save(path)
+        inside = [
+            ((left - box.left, top - box.top, right - box.left, bottom - box.top), label)
+            for (left, top, right, bottom), label in marks
+            if box.left <= left < right <= box.right and box.top <= top < bottom <= box.bottom
+        ]
+        draw_marks(image, inside).save(path)
+
+
+def titled_windows(pid: int) -> list[str]:
+    """The titles of the process's visible top-level windows, but the main one. Win32 lists
+    them in a few milliseconds, also the dialogs UIA shows inside the main window."""
+    titles = []
+
+    def collect(window: int, _: object) -> bool:
+        if (
+            win32gui.IsWindowVisible(window)
+            and win32process.GetWindowThreadProcessId(window)[1] == pid
+            and (title := win32gui.GetWindowText(window))
+            and win32gui.GetClassName(window) not in NOT_DIALOGS
+            and not re.fullmatch(MAIN_TITLE, title)
+        ):
+            titles.append(title)
+        return True
+
+    win32gui.EnumWindows(collect, None)
+    return titles
 
 
 def keyboard_language(window: int) -> int:

@@ -1,0 +1,10 @@
+2026-12-23 04:00:43,098 INFO    Read shipping_order.png: WEB-2026-0802-B04, 2 lines, 399.72 gross
+2026-12-23 04:00:43,098 INFO    Documents check: start
+2026-12-23 04:01:03,836 INFO    Documents check: done in 20.8 s
+2026-12-23 04:01:04,026 INFO    PO000002 exists without an Invoice: the run resumes at the Invoice
+2026-12-23 04:01:04,026 INFO    Order check: start
+2026-12-23 04:01:24,732 WARNING the image's delivery name 'Northstar Office Warehouse' is not on the Order or Invoice: they show the company 'Northstar Office GmbH'
+2026-12-23 04:01:33,478 INFO    Order check: done in 29.5 s
+2026-12-23 04:01:33,681 INFO    Invoice: start
+2026-12-23 04:02:42,950 INFO    Invoice: done in 69.3 s
+2026-12-23 04:02:43,140 INFO    done: PO000002 and INV000002, in runs\20261223-040033-shipping_order

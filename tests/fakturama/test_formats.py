@@ -3,11 +3,14 @@ from decimal import Decimal
 
 import pytest
 
-from image_to_cash.errors import UIFailed
+from image_to_cash.errors import NumberFormat, UIFailed
 from image_to_cash.fakturama.formats import (
     Vat,
     address_matches,
+    currency_code,
     fakturama_date,
+    fakturama_discount,
+    fakturama_money,
     gross_price,
     parse_discount,
     parse_document_date,
@@ -41,16 +44,53 @@ def test_an_address_tab_matches_in_both_forms(order):
 
 @pytest.mark.parametrize(
     ("text", "amount"),
-    [("€570.00", "570.00"), ("€1,234.50", "1234.50"), ("EUR 675", "675"), ("297.5", "297.5")],
+    [
+        ("€570.00", "570.00"),
+        ("€1,234.50", "1234.50"),
+        ("EUR 675", "675"),
+        ("297.5", "297.5"),
+        ("$500.00", "500.00"),
+        ("GBP 450", "450"),
+    ],
 )
 def test_amounts_in_every_form_fakturama_shows(text, amount):
     assert parse_money(text) == Decimal(amount)
 
 
-@pytest.mark.parametrize("text", ["$500.00", "USD 450", "", "Free of shipping costs"])
-def test_another_currency_or_no_amount_stops_the_run(text):
-    with pytest.raises(UIFailed, match="not an amount in EUR"):
+@pytest.mark.parametrize("text", ["", "Free of shipping costs", "570,00 €"])
+def test_no_amount_stops_the_run(text):
+    with pytest.raises(UIFailed, match="not an amount"):
         parse_money(text)
+
+
+def test_an_unknown_currency_stops_the_run():
+    with pytest.raises(UIFailed, match="unknown currency 'CHF'"):
+        parse_money("CHF 450")
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [("€0.00", "EUR"), ("$1,234.50", "USD"), ("£12.90", "GBP"), ("EUR 675", "EUR")],
+)
+def test_the_currency_of_an_amount(text, code):
+    assert currency_code(text) == code
+
+
+@pytest.mark.parametrize("text", ["0.00", "297.5", "CHF 450", "¥100"])
+def test_an_amount_with_no_known_currency_has_no_code(text):
+    with pytest.raises(UIFailed, match="currency"):
+        currency_code(text)
+
+
+@pytest.mark.parametrize("text", ["0,00 €", "€ 0.00", "1.234,50 EUR"])
+def test_another_number_format_is_named(text):
+    with pytest.raises(NumberFormat, match=f"shows amounts as '{text}', not as €1,234.50"):
+        currency_code(text)
+
+
+def test_a_money_field_shows_the_workspace_symbol():
+    assert fakturama_money(Decimal("1234.5")) == "€1,234.50"
+    assert fakturama_money(Decimal("12.9"), "GBP") == "£12.90"
 
 
 def test_discounts_are_negative_fractions():
@@ -89,5 +129,13 @@ def test_a_copied_amount_is_rounded_to_cents():
 def test_document_dates_as_java_prints_them():
     assert parse_document_date("Tue Jul 14 00:00:00 EEST 2026") == date(2026, 7, 14)
     assert parse_document_date("Tue Dec 22 00:00:00 EET 2026") == date(2026, 12, 22)
+    # A zone without a name is printed as an offset.
+    assert parse_document_date("Tue Jul 14 00:00:00 GMT-03:00 2026") == date(2026, 7, 14)
     with pytest.raises(UIFailed, match="not a document date"):
         parse_document_date("Jul 14, 2026")
+
+
+def test_an_order_discount_shows_negative_once_typed():
+    assert fakturama_discount(Decimal("0")) == "0%"
+    assert fakturama_discount(Decimal("10.00")) == "-10%"
+    assert fakturama_discount(Decimal("2.5")) == "-2.5%"

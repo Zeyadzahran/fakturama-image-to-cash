@@ -48,7 +48,10 @@ class Order(Record):
     paid_status: str
     payment_date: date | None
     items: list[Item] = Field(min_length=1)
-    net_total: Money
+    net_total: Money  # the lines' sum, before the order discount and shipping
+    # Order-level values; most orders, the brief's sample included, have neither.
+    order_discount_pct: Percent = Decimal(0)
+    shipping_net: Money = Decimal(0)
     vat_total: Money
     gross_total: Money
 

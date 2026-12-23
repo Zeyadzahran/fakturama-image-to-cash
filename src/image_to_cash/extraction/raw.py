@@ -1,12 +1,14 @@
 import re
 from collections.abc import Iterator
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from image_to_cash.errors import ManualReview
 from image_to_cash.order.model import Order
 
 READ_STEP = "Read the image"
+# Values an order may leave out; None there means "not on the order".
+OPTIONAL = {"payment_date", "order_discount", "shipping"}
 MONEY = re.compile(r"(?:(?P<currency>[A-Z]{3}) ?)?(?P<amount>(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})")
 PERCENT = re.compile(r"(?P<number>\d+(?:\.\d+)?) ?%")
 
@@ -51,7 +53,10 @@ class RawOrder(Raw):
     paid_status: str | None
     payment_date: str | None
     items: list[RawItem]
-    net_total: str | None
+    net_total: str | None = Field(description="the net total, before any order discount")
+    # None when the order shows no order discount or shipping, as most do.
+    order_discount: str | None = Field(None, description="a discount on the whole order")
+    shipping: str | None = None
     vat_total: str | None
     gross_total: str | None
 
@@ -59,17 +64,22 @@ class RawOrder(Raw):
 def to_order(raw: RawOrder) -> Order:
     """Turn the copied text into an Order, or stop for review if a value cannot be read."""
     # An unpaid order has no payment date; check() stops a PAID order without one.
-    missing = [path for path, value in leaves(raw) if value is None and path != "payment_date"]
+    missing = [path for path, value in leaves(raw) if value is None and path not in OPTIONAL]
     if missing:
         raise ManualReview(READ_STEP, "unreadable: " + ", ".join(missing))
 
     first_name, _, last_name = raw.contact_name.partition(" ")
     try:
-        data = raw.model_dump(exclude={"contact_name", "items"}) | {
+        data = raw.model_dump(exclude={"contact_name", "items", "order_discount", "shipping"}) | {
             "first_name": first_name,
             "last_name": last_name,
             "items": [item_data(item, raw.currency) for item in raw.items],
             "net_total": money(raw.net_total, raw.currency),
+            # An order discount may be printed negative: "-5%".
+            "order_discount_pct": percent(raw.order_discount.lstrip("-"))
+            if raw.order_discount
+            else "0",
+            "shipping_net": money(raw.shipping, raw.currency) if raw.shipping else "0",
             "vat_total": money(raw.vat_total, raw.currency),
             "gross_total": money(raw.gross_total, raw.currency),
         }

@@ -51,3 +51,33 @@ def test_absent_payment_date_is_not_checked(raw):
     raw.payment_date = None
 
     check_ocr(raw, OCR)
+
+
+def test_exact_match_gives_no_warning(raw):
+    assert check_ocr(raw, OCR) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "ocr_line"),
+    [
+        ("Müller Büromöbel GmbH", "MullerBuromobelGmbH"),
+        ("Königstraße 12", "KonigstraBe 12"),
+        ("Königstraße 12", "Konigstrasse 12"),
+        ("München", "80331 Munchen"),
+        ("Café René", "Cafe Rene"),
+    ],
+)
+def test_value_the_ocr_reads_without_accents_passes_with_a_warning(raw, value, ocr_line):
+    raw.billing.street = value
+
+    warnings = check_ocr(raw, [*OCR, ocr_line])
+
+    assert warnings == [f"billing.street={value!r} is in the image text only without accents"]
+    assert raw.billing.street == value
+
+
+def test_value_that_differs_beyond_accents_still_stops(raw):
+    raw.company = "Müller Büromöbel GmbH"
+
+    with pytest.raises(ManualReview, match="company='Müller Büromöbel GmbH'"):
+        check_ocr(raw, [*OCR, "MullerBurobedarfGmbH"])

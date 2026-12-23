@@ -7,8 +7,9 @@ from pywinauto.base_wrapper import BaseWrapper
 
 from image_to_cash.errors import DuplicateContact, FollowUpExists, UIFailed
 from image_to_cash.fakturama import clipboard
-from image_to_cash.fakturama.app import App
+from image_to_cash.fakturama.app import PRODUCT_SELECTOR, SELECTOR, App
 from image_to_cash.fakturama.controls import (
+    ABSENCE_WAIT,
     combo_items,
     field_after_label,
     find,
@@ -21,10 +22,13 @@ from image_to_cash.fakturama.formats import (
     MAIN_ADDRESS,
     NEW_INVOICE,
     NEW_ORDER,
+    PAYMENT_TERMS,
     ROLES,
     SECOND_ADDRESS,
     STANDARD_RATE,
+    currency_code,
     fakturama_date,
+    fakturama_discount,
     fakturama_money,
     parse_money,
 )
@@ -32,24 +36,24 @@ from image_to_cash.fakturama.grids import (
     ADDRESSES,
     DOCUMENTS,
     ITEMS,
+    PAYMENTS,
     PRODUCTS,
     VATS,
     parse_row,
 )
 from image_to_cash.order.model import Address, Item, Order
 
-SELECTOR = "Select the address"
 ADDRESS_TABS = ("Invoice addr.", "Delivery addr.")
 NEW_DEBTOR = "New Debtor"
 NEW_PAYMENT = "New Term of Payment"
+# The Data tree node of the payment methods list, and its view's tab title.
+PAYMENT_LIST = "terms of payment"
+# UIA names the payment code combo by its untranslated resource key.
+PAYMENT_CODE = "!editorPaymentPaymentcode!"
 NEW_VAT = "New TAX Rate"
 NEW_PRODUCT = "New product"
-PRODUCT_SELECTOR = "Select a product"
 # The totals under an Order's or Invoice's Items, by their field names.
 TOTALS = ("Total Net", "Discount", "VAT", "Total")
-
-# A new payment method gets no cash discount and no payment days.
-PAYMENT_TERMS = {"Cash discount": "0%", "Discount Days": "0", "Net Days": "0"}
 
 # What UIA shows inside a NatTable grid: its scroll bars and nothing else.
 SCROLL_PARTS = {"ScrollBar", "Button", "Thumb"}
@@ -62,18 +66,48 @@ class Screens:
 
     def __init__(self, app: App) -> None:
         self.app = app
+        # The fields read back since the last screenshot, boxed on it.
+        self.marks: dict[str, BaseWrapper] = {}
+        # The workspace's currency, once read_currency has read it; amounts are typed in it.
+        self.currency = "EUR"
+
+    def read(self, control: BaseWrapper, name: str) -> str:
+        """A field's value, remembered so the next screenshot boxes it."""
+        self.marks[name] = control
+        return read_value(control)
 
     def screenshot(self, path: Path) -> None:
-        # A screen grab shows whatever is on top, so Fakturama comes to the front first.
-        self.app.front()
-        self.app.screenshot(path)
+        """Save Fakturama's window with a box around each field read since the last one."""
+        # A screen grab shows whatever is on top, so Fakturama comes to the front first. A dialog
+        # that stopped the run is what the screenshot must show.
+        self.app.front(check_dialogs=False)
+        marks = []
+        for name, control in self.marks.items():
+            # A field in a closed editor or a hidden tab is not boxed.
+            try:
+                if control.is_visible():
+                    box = control.rectangle()
+                    marks.append(((box.left, box.top, box.right, box.bottom), name))
+            except Exception:  # UIA raises several kinds of error for a gone element
+                continue
+        self.marks = {}
+        self.app.screenshot(path, marks)
 
-    def find_documents(self, reference: str) -> dict[str, list[dict[str, str]]]:
-        """The Orders and the Invoices whose Cust.Ref. is exactly reference."""
+    def find_documents(
+        self, reference: str, show: str = "Orders"
+    ) -> dict[str, list[dict[str, str]]]:
+        """The Orders and the Invoices whose Cust.Ref. is exactly reference.
+
+        The list named show is read last, so it is the one on screen afterwards.
+        """
         app = self.app
         view = self.open_view("Documents")
+        lists = self.document_lists(view)
         found = {}
-        for node in ("Orders", "Invoices"):
+        for node in sorted(ICONS, key=lambda node: node == show):
+            if node not in lists:
+                found[node] = []
+                continue
             app.click(find(view, node, "TreeItem"))
             # The search stays when another list is picked, so it is typed for each list.
             app.set_text(find(view, None, "Edit"), reference, commit="")
@@ -85,8 +119,37 @@ class Screens:
                 raise UIFailed(f"the {node} list shows other documents: {wrong}")
             # Search also matches part of a reference, and other columns.
             found[node] = [row for row in rows if row["Cust.Ref."] == reference]
-        app.set_text(find(view, None, "Edit"), "", commit="")
+        # The search stays, so the step's screenshot shows the reference's documents.
+        self.marks["Documents found"] = grid_pane(view)
         return found
+
+    def document_lists(self, view: BaseWrapper) -> set[str]:
+        """Which of the Orders and Invoices lists the Documents tree shows, once that is proven.
+
+        Fakturama shows a list's node only once it holds a document, so a new workspace has
+        neither. A node that is missing because the tree is still loading would make the bot
+        start a second Order, so a missing node counts only after ABSENCE_WAIT, and only when
+        the tree shows other nodes or the unfiltered Documents list is empty too.
+        """
+
+        def nodes() -> set[str]:
+            return {item.window_text() for item in view.descendants(control_type="TreeItem")}
+
+        try:
+            wait_until(lambda: set(ICONS) <= nodes(), ABSENCE_WAIT, "the Orders and Invoices lists")
+        except UIFailed:
+            pass
+        if shown := nodes():
+            return shown & set(ICONS)
+        # No node at all: either the workspace has no document, or the tree is not drawn yet.
+        app = self.app
+        app.set_text(find(view, None, "Edit"), "", commit="")
+        if rows := app.read_rows(grid_pane(view), DOCUMENTS, "Document"):
+            raise UIFailed(
+                f"Documents lists {len(rows)} documents but its tree shows no list; "
+                "cannot tell whether the order was started"
+            )
+        return set()
 
     def open_document(self, node: str, number: str) -> None:
         """Open the saved Order or Invoice number from its Documents list (Orders, Invoices)."""
@@ -99,14 +162,36 @@ class Screens:
         if len(found := [i for i, row in enumerate(rows) if row["Document"] == number]) != 1:
             raise UIFailed(f"{node} lists {len(found)} rows for {number}")
         # Reading the rows moved the selection to the last one.
-        app.click_at(app.grid(pane).point(0, "Document"))
+        grid = app.grid(pane)
+        app.click_at(grid.point(0, "Document"))
         app.keys("^{HOME}")
-        app.click_at(app.grid(pane).point(found[0], "Document"), double=True)
-        app.editor(number, timeout=10)
+        app.click_at(grid.point(found[0], "Document"), double=True)
+
+        # A customer with earlier Invoices gets a note with their order count; it only has OK.
+        def opened() -> bool:
+            if self.close_order_history():
+                return False
+            try:
+                app.editor(number, timeout=0)
+            except UIFailed:
+                return False
+            return True
+
+        wait_until(opened, 10, f"one {number!r} editor")
+        self.close_order_history()
         app.set_text(find(self.open_view("Documents"), None, "Edit"), "", commit="")
 
+    def close_order_history(self) -> bool:
+        """Press OK on Fakturama's "has already ordered" note, if it is open."""
+        for dialog in self.app.dialogs():
+            texts = " ".join(text.window_text() for text in dialog.descendants(control_type="Text"))
+            if dialog.window_text() == "Information" and "has already ordered" in texts:
+                find(dialog, "OK", "Button").invoke()
+                return True
+        return False
+
     def open_view(self, name: str) -> BaseWrapper:
-        """Show one of the lists under Data (Documents, VATs, Products) and return its view."""
+        """Show a list under Data (Documents, VATs, Products, terms of payment); return its view."""
         app = self.app
         app.front()
         app.click(find(app.main(), name, "Text"))
@@ -134,7 +219,6 @@ class Screens:
         return found
 
     def create_vat(self, name: str, rate: Decimal) -> None:
-        """Save a VAT with Name and Description name, the rate and the Standard rate code."""
         app = self.app
         self.open_view("VATs")
         find(app.main(), "Create a new tax rate", "Button").invoke()
@@ -163,8 +247,7 @@ class Screens:
         return [row for row in rows if row["Item No."] == sku]
 
     def create_product(self, sku: str, name: str, gross: Decimal, vat: str) -> None:
-        """Save a product: Item No. sku, Name and Description name, the gross price, the VAT
-        (by its Description), and cost price and Stock at zero (brief)."""
+        """Save a product with cost price and Stock at zero (brief)."""
         app = self.app
         app.front()
         find(app.main(), "Create a new product", "Button").invoke()
@@ -176,7 +259,11 @@ class Screens:
         app.select(find(editor, "VAT", "ComboBox"), vat)
         # Set after the VAT: changing the VAT keeps the gross price (smoke test), but the price
         # is read back last either way.
-        app.set_text(field_after_label(editor, "Price (gross)"), f"{gross}", fakturama_money(gross))
+        app.set_text(
+            field_after_label(editor, "Price (gross)"),
+            f"{gross}",
+            fakturama_money(gross, self.currency),
+        )
         # Compared as amounts: the cost price shows €0.00 at first and 0 once a price is set.
         shown = {
             "cost price (net)": read_value(field_after_label(editor, "cost price (net)")),
@@ -192,9 +279,46 @@ class Screens:
         find(self.app.main(), "Create: New Order", "Button").invoke()
         return read_value(field_after_label(self.app.editor(NEW_ORDER), "No."))
 
+    def read_currency(self, title: str) -> str:
+        """The workspace's currency, from the Total of the Order or Invoice named title.
+
+        A workspace has one currency, and every money field shows its symbol, also the €0.00 of
+        a New Order that nothing has been typed into yet.
+        """
+        editor = self.app.show(title)
+        self.currency = currency_code(self.read(find(editor, "Total", "Edit"), "Total"))
+        return self.currency
+
+    def open_common_data(self, editor: BaseWrapper) -> None:
+        """Open the document's "common data" section (Cust.Ref., addresses) if it is closed.
+
+        A new workspace starts with it closed. Its title bar is a pane with no name, the one
+        just above the Items table; a click on its title opens it.
+        """
+        if editor.descendants(title="Cust.Ref.", control_type="Edit"):
+            return
+        items = find(editor, "Items", "Text").rectangle()
+        bars = [
+            pane.rectangle()
+            for pane in editor.descendants(control_type="Pane")
+            if pane.rectangle().bottom <= items.top
+            and pane.rectangle().height() < 40
+            and pane.rectangle().width() > 500
+        ]
+        if not bars:
+            raise UIFailed("no 'common data' title bar above the Items table")
+        bar = max(bars, key=lambda bar: bar.top)
+        self.app.click_at((bar.left + 40, (bar.top + bar.bottom) // 2))
+        wait_until(
+            lambda: editor.descendants(title="Cust.Ref.", control_type="Edit"),
+            3,
+            "the common data section to open",
+        )
+
     def fill_order_header(self, order_date: date, reference: str) -> None:
         app = self.app
         editor = app.editor(NEW_ORDER)
+        self.open_common_data(editor)
         # Typing into the segmented Date field scrambles it; pasting works.
         app.set_text(field_after_label(editor, "Date"), fakturama_date(order_date), paste=True)
         app.set_text(find(editor, "Cust.Ref.", "Edit"), reference)
@@ -203,27 +327,30 @@ class Screens:
     def read_document(self, title: str) -> dict[str, str]:
         """The header of the Order or Invoice named title, and an Invoice's payment fields."""
         editor = self.app.show(title)
+        self.open_common_data(editor)
         fields = {
-            "No.": read_value(field_after_label(editor, "No.")),
-            "Date": read_value(field_after_label(editor, "Date")),
-            "Cust.Ref.": read_value(find(editor, "Cust.Ref.", "Edit")),
-            "Price mode": read_value(field_after_label(editor, "Date", "ComboBox")).strip(),
-            "VAT": read_value(find(editor, "VAT", "ComboBox")).strip(),
+            "No.": self.read(field_after_label(editor, "No."), "No."),
+            "Date": self.read(field_after_label(editor, "Date"), "Date"),
+            "Cust.Ref.": self.read(find(editor, "Cust.Ref.", "Edit"), "Cust.Ref."),
+            "Price mode": self.read(
+                field_after_label(editor, "Date", "ComboBox"), "Price mode"
+            ).strip(),
+            "VAT": self.read(find(editor, "VAT", "ComboBox"), "VAT mode").strip(),
         }
         if editor.descendants(title="Order Date", control_type="Text"):
-            fields["Order Date"] = read_value(field_after_label(editor, "Order Date"))
+            fields["Order Date"] = self.read(field_after_label(editor, "Order Date"), "Order Date")
         if paid := editor.descendants(title="paid", control_type="CheckBox"):
             combos = editor.descendants(control_type="ComboBox")
-            fields["Payment"] = read_value(right_of(paid[0], combos)).strip()
+            fields["Payment"] = self.read(right_of(paid[0], combos), "Payment").strip()
             fields["paid"] = "yes" if paid[0].get_toggle_state() == 1 else "no"
+            self.marks["paid"] = paid[0]
             # The date and the Value show only while paid is ticked.
             if fields["paid"] == "yes":
-                fields["at"] = read_value(field_after_label(editor, "at"))
-                fields["Value"] = read_value(find(editor, "Value", "Edit"))
+                fields["at"] = self.read(field_after_label(editor, "at"), "Paid at")
+                fields["Value"] = self.read(find(editor, "Value", "Edit"), "Paid value")
         return fields
 
     def search_addresses(self, company: str) -> list[dict[str, str]]:
-        """Open the Order's address selector, search for company, and read every row."""
         app = self.app
         before = {dialog.handle for dialog in app.dialogs()}
         # After a new Debtor is saved, its editor is in front of the Order.
@@ -237,7 +364,6 @@ class Screens:
         return app.read_rows(grid_pane(self.selector()), ADDRESSES, "Company")
 
     def pick_address(self, index: int, row: dict[str, str]) -> None:
-        """Select the row at index of the open selector, check it is row, and press OK."""
         app = self.app
         pane = grid_pane(self.selector())
         # Reading the rows moved the selection down, and a long list scrolls with it.
@@ -265,6 +391,7 @@ class Screens:
         """The text of an Order's or Invoice's address tabs; "" for a missing tab."""
         app = self.app
         editor = app.show(title)
+        self.open_common_data(editor)
         shown = {}
         for name in ADDRESS_TABS:
             if not (tab := editor.descendants(title=name, control_type="TabItem")):
@@ -274,7 +401,9 @@ class Screens:
             # UIA shows the text of an address tab only once it is selected; until then the
             # text box can still be the other tab's.
             wait_until(tab[0].is_selected, 2, f"the {name} tab")
-            shown[name] = wait_until(lambda: read_value(self.address_box(editor)), 2, name)
+            shown[name] = wait_until(
+                lambda: self.read(self.address_box(editor), "Address"), 2, name
+            )
         # Fakturama cannot save an Order or Invoice while its Delivery tab is selected: Save
         # fails with "Failed to persist contents of part".
         first = editor.descendants(title=ADDRESS_TABS[0], control_type="TabItem")
@@ -332,9 +461,9 @@ class Screens:
         row = app.edit_cell(pane, index, "Qty.", f"{item.quantity}", ITEMS)
         if row["Item No."] != item.sku:
             raise UIFailed(f"line {index + 1} is {row['Item No.']}, not {item.sku}")
-        # The product's own price, unless it differs from the image.
-        if parse_money(row["U.Price"]) != item.unit_net:
-            row = app.edit_cell(pane, index, "U.Price", f"{item.unit_net}", ITEMS)
+        # Typed even when it looks equal: a product saved from a rounded gross price keeps an
+        # unrounded net (9.99 -> 11.89 gross -> 9.9916), which the line multiplies by Qty.
+        row = app.edit_cell(pane, index, "U.Price", f"{item.unit_net}", ITEMS)
         if item.discount_pct:
             row = app.edit_cell(pane, index, "Discount", f"{item.discount_pct}", ITEMS)
         return row
@@ -360,7 +489,6 @@ class Screens:
         app.editor(NEW_INVOICE)
 
     def set_paid(self, title: str, day: date, value: Decimal) -> None:
-        """Tick paid on the Invoice, and set the payment date and the paid amount."""
         app = self.app
         box = find(app.show(title), "paid", "CheckBox")
         if box.get_toggle_state() != 1:
@@ -375,22 +503,47 @@ class Screens:
         )
         app.set_text(field_after_label(editor, "at"), fakturama_date(day), paste=True)
         # Ticking paid fills Value with the total; it is typed anyway and read back.
-        app.set_text(find(editor, "Value", "Edit"), f"{value}", fakturama_money(value))
+        app.set_text(
+            find(editor, "Value", "Edit"), f"{value}", fakturama_money(value, self.currency)
+        )
+
+    def set_payment(self, title: str, method: str) -> None:
+        """Pick the payment method in the Invoice's combo next to paid, with real keys."""
+        editor = self.app.show(title)
+        paid = find(editor, "paid", "CheckBox")
+        self.app.select(right_of(paid, editor.descendants(control_type="ComboBox")), method)
 
     def read_lines(self, title: str = NEW_ORDER) -> list[dict[str, str]]:
-        """Every Items line of the Order or Invoice named title."""
-        return self.app.read_rows(items_pane(self.app.show(title)), ITEMS, "Pos.")
+        pane = items_pane(self.app.show(title))
+        self.marks["Items"] = pane
+        return self.app.read_rows(pane, ITEMS, "Pos.")
 
     def read_totals(self, title: str = NEW_ORDER) -> dict[str, str]:
-        """The totals under the Items, and the shipping amount."""
         editor = self.app.show(title)
-        totals = {name: read_value(find(editor, name, "Edit")) for name in TOTALS}
+        totals = {name: self.read(find(editor, name, "Edit"), name) for name in TOTALS}
         shipping = find(editor, "Shipping", "ComboBox")
-        totals["Shipping"] = read_value(right_of(shipping, editor.descendants(control_type="Edit")))
+        amount = right_of(shipping, editor.descendants(control_type="Edit"))
+        totals["Shipping"] = self.read(amount, "Shipping")
         return totals
 
+    def set_order_discount(self, title: str, pct: Decimal) -> None:
+        """Type the order discount under the Items; the field shows it negative."""
+        editor = self.app.show(title)
+        field = find(editor, "Discount", "Edit")
+        self.app.set_text(field, f"{pct.normalize():f}", fakturama_discount(pct))
+
+    def set_shipping(self, title: str, amount: Decimal) -> None:
+        """Type the net shipping amount right of the Shipping combo.
+
+        The combo keeps "Free of shipping costs"; the typed amount still counts and stays
+        after Save (probe). A follow-up Invoice does not copy it.
+        """
+        editor = self.app.show(title)
+        combo = find(editor, "Shipping", "ComboBox")
+        field = right_of(combo, editor.descendants(control_type="Edit"))
+        self.app.set_text(field, f"{amount}", fakturama_money(amount, self.currency))
+
     def save(self, title: str) -> str:
-        """Save the Order or Invoice named title once and return its number."""
         return self.app.save(title)
 
     def close_editor(self, title: str) -> None:
@@ -407,8 +560,28 @@ class Screens:
         self.app.click(find(self.app.show(NEW_DEBTOR), "Miscellaneous", "TabItem"))
         return combo_items(find(self.app.editor(NEW_DEBTOR), "Payment", "ComboBox"))
 
+    def find_payment_methods(self, name: str) -> list[dict[str, str]]:
+        """The payment methods named name; one alone also gets its Code and terms, which only
+        its editor shows."""
+        app = self.app
+        view = self.open_view(PAYMENT_LIST)
+        app.set_text(find(view, None, "Edit"), name, commit="")
+        pane = grid_pane(view)
+        rows = app.read_rows(pane, PAYMENTS, "Name")
+        found = [row for row in rows if row["Name"] == name]
+        if len(found) == 1:
+            # Reading the rows moved the selection to the last one.
+            app.click_at(app.grid(pane).point(0, "Name"))
+            app.keys("^{HOME}")
+            app.click_at(app.grid(pane).point(rows.index(found[0]), "Name"), double=True)
+            editor = app.editor(name, timeout=10)
+            found[0]["Code"] = read_value(find(editor, PAYMENT_CODE, "ComboBox")).strip()
+            found[0] |= {field: read_value(find(editor, field, "Edit")) for field in PAYMENT_TERMS}
+            self.close_editor(name)
+        app.set_text(find(self.open_view(PAYMENT_LIST), None, "Edit"), "", commit="")
+        return found
+
     def create_payment_method(self, name: str, code: str) -> None:
-        """Save a payment method with Name and Description name, the payment code, no terms."""
         app = self.app
         app.front()
         app.click(find(app.main(), "terms of payment", "Text"))
@@ -422,8 +595,7 @@ class Screens:
         editor = app.editor(NEW_PAYMENT)
         app.set_text(find(editor, "Name", "Edit"), name)
         app.set_text(find(editor, "Description", "Edit"), name)
-        # UIA names this combo by its untranslated resource key.
-        app.select(find(editor, "!editorPaymentPaymentcode!", "ComboBox"), code)
+        app.select(find(editor, PAYMENT_CODE, "ComboBox"), code)
         terms = {field: read_value(find(editor, field, "Edit")) for field in PAYMENT_TERMS}
         if terms != PAYMENT_TERMS:
             raise UIFailed(f"the new payment method has the terms {terms}")
@@ -575,16 +747,12 @@ class Screens:
         return fields
 
     def save_debtor(self) -> str:
-        """Save the New Debtor once and return its new title."""
         try:
             return self.app.save(NEW_DEBTOR)
         except UIFailed:
             # The warning can also open on Save; it is the reason, not "no sign of a save".
             self.raise_duplicate_contact()
             raise
-
-    def close_new_debtor(self) -> None:
-        self.close_editor(NEW_DEBTOR)
 
 
 def address_icons(editor: BaseWrapper) -> list[BaseWrapper]:

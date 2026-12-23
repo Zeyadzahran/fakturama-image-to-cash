@@ -1,0 +1,78 @@
+TJM Labs|AutomationAssessment
+SYNTHETICTESTDATA
+SALESORDERINPUT
+PAID
+Source document - extract all transaction values from this image
+ORDER
+EXTERNAL REFERENCE
+ORDER DATE
+CUSTOMERID
+CURRENCY
+WEB-2026-0714-A17
+2026-07-14
+CUST-1007
+EUR
+CUSTOMERANDCONTACT
+CONTACTNAME
+COMPANY
+Marta Klein
+NorthstarOfficeGmbH
+EMAIL
+CUSTOMERALIAS
+marta.klein@example.test
+NORTHSTAR-BERLIN
+PHONE
++493055501420
+ADDRESSES
+BILLINGADDRESS
+DELIVERYADDRESS
+Northstar Office GmbH
+NorthstarOfficeWarehouse
+Friedrichstrasse 88
+Beusselstrasse44
+10117 Berlin
+10553 Berlin
+Germany
+Germany
+PAYMENT
+PAYMENT METHOD
+PAIDSTATUS
+PAYMENT DATE
+Bank Transfer
+PAID
+2026-07-18
+ITEMS
+Description
+Qty
+Unit
+Unitnet
+SKU
+Disc.
+VAT
+Linenet
+(EUR)
+(EUR)
+CHR-ERG-01
+Ergonomic Desk Chair
+2
+pcs
+250.00
+10%
+19%
+450.00
+MAT-DESK-02
+Anti-FatigueDeskMat
+3
+pcs
+40.00
+0%
+19%
+120.00
+NET TOTAL
+VATTOTAL
+GROSSTOTAL
+EUR570.00
+EUR108.30
+EUR678.30
+All data is synthetic|Prices are net |Dates: YYYY-MM-DD|Currency: EUR
+WEB-2026-0714-A17

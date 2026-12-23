@@ -1,0 +1,54 @@
+{
+  "reference": "WEB-2026-0802-B04",
+  "order_date": "2026-08-02",
+  "currency": "EUR",
+  "company": "Northstar Office GmbH",
+  "contact_name": "Marta Klein",
+  "alias": "NORTHSTAR-BERLIN",
+  "email": "marta.klein@example.test",
+  "phone": "+49 30 5550 1420",
+  "billing": {
+    "name": "Northstar Office GmbH",
+    "street": "Friedrichstrasse 88",
+    "zip": "10117",
+    "city": "Berlin",
+    "country": "Germany"
+  },
+  "delivery": {
+    "name": "Northstar Office Warehouse",
+    "street": "Beusselstrasse 44",
+    "zip": "10553",
+    "city": "Berlin",
+    "country": "Germany"
+  },
+  "payment_method": "Bank Transfer",
+  "paid_status": "PAID",
+  "payment_date": "2026-08-05",
+  "items": [
+    {
+      "sku": "MAT-DESK-02",
+      "description": "Anti-Fatigue Desk Mat",
+      "quantity": "3",
+      "unit": "pcs",
+      "unit_net": "40.00",
+      "discount": "0%",
+      "vat": "19%",
+      "line_net": "120.00"
+    },
+    {
+      "sku": "LMP-LED-03",
+      "description": "LED Desk Lamp",
+      "quantity": "4",
+      "unit": "pcs",
+      "unit_net": "55.00",
+      "discount": "0%",
+      "vat": "19%",
+      "line_net": "220.00"
+    }
+  ],
+  "net_total": "EUR 340.00",
+  "order_discount": "5%",
+  "shipping": "EUR 12.90",
+  "vat_total": "EUR 63.82",
+  "gross_total": "EUR 399.72"
+}

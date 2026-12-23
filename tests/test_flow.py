@@ -2,14 +2,17 @@ from decimal import Decimal
 
 import pytest
 
+from image_to_cash.compare import EMAIL, debtor_fields
 from image_to_cash.errors import (
     DuplicateContact,
     FollowUpExists,
     ManualReview,
+    NotOffered,
+    NumberFormat,
     StepFailed,
     UIFailed,
 )
-from image_to_cash.flow import EMAIL, Existing, Flow, Result, debtor_fields
+from image_to_cash.flow import Existing, Flow, Result
 
 NORTHSTAR = {
     "No.": "CUST000001",
@@ -23,6 +26,12 @@ NORTHSTAR = {
     "Extra 2": "",
 }
 OTHER = NORTHSTAR | {"No.": "CUST000002", "Company": "Acme AG"}
+
+# The sample's delivery block names a warehouse; the Order and Invoice show the company.
+LOST_DELIVERY = (
+    "the image's delivery name 'Northstar Office Warehouse' is not on the Order or Invoice: "
+    "they show the company 'Northstar Office GmbH'"
+)
 
 
 def copied_line(item):
@@ -77,6 +86,18 @@ def document_row(number, reference):
     }
 
 
+# The image's payment method as the bot creates it, with its editor's code and terms.
+BANK_TRANSFER = {
+    "Standard": "false",
+    "Name": "Bank Transfer",
+    "Description": "Bank Transfer",
+    "Code": "Credit transfer",
+    "Cash discount": "0%",
+    "Discount Days": "0",
+    "Net Days": "0",
+}
+
+
 def tab_text(address):
     """An Order address tab as Fakturama shows it."""
     lines = [
@@ -94,10 +115,12 @@ class FakeScreens:
     def __init__(self) -> None:
         self.calls: list[str] = []
         self.screenshot_fails = False
+        self.shots = []  # the file names of the screenshots taken
         self.documents = {"Orders": [], "Invoices": []}
         self.header = {}
         self.searches = []  # rows of the address selector, one list per search
         self.addresses = {}
+        self.payment_methods = [BANK_TRANSFER]  # what the terms of payment list shows
         self.methods = []  # what the Payment combo offers, one list per New Debtor
         self.debtor = {}  # what the Debtor editor shows
         self.saved_debtor = None  # what it shows after Save; None: the same
@@ -112,12 +135,14 @@ class FakeScreens:
         self.editors = {}  # an open Order or Invoice editor's title: its header and payment
         self.invoice = {}  # what a New Invoice shows other than a faithful copy
         self.follow_up_exists = False
+        self.payments = ["Bank Transfer", "Pay Cash"]  # what the Invoice's Payment combo offers
         self.after_save = {}  # what a saved Invoice shows other than before Save
         self.crash_after_save = None  # a title whose Save works but is never confirmed
         self.save_fails = False
+        self.currency = "EUR"  # what every document's Total shows
 
     def screenshot(self, path):
-        self.calls.append("screenshot")
+        self.shots.append(path.name)
         if self.screenshot_fails:
             raise UIFailed("cannot find the Fakturama window")
         path.write_bytes(b"png")
@@ -155,8 +180,9 @@ class FakeScreens:
     def debtor_payment_methods(self):
         return self.methods.pop(0)
 
-    def close_new_debtor(self):
-        self.calls.append("close_new_debtor")
+    def find_payment_methods(self, name):
+        self.calls.append(f"find_payment_methods {name}")
+        return [dict(row) for row in self.payment_methods]
 
     def create_payment_method(self, name, code):
         self.calls.append(f"create_payment_method {name} {code}")
@@ -209,8 +235,13 @@ class FakeScreens:
     def read_totals(self, title):
         return dict(self.totals)
 
-    def find_documents(self, reference):
+    def read_currency(self, title):
+        self.calls.append(f"read_currency {title}")
+        return self.currency
+
+    def find_documents(self, reference, show="Orders"):
         self.calls.append(f"find_documents {reference}")
+        self.shown = show
         return {
             node: [
                 document_row(number, reference) | self.rows.get(number, {}) for number in numbers
@@ -229,8 +260,22 @@ class FakeScreens:
         self.editors[title] |= {"paid": "yes", "at": f"{day:%b} {day.day}, {day.year}"}
         self.editors[title] |= {"Value": f"€{value:,.2f}"}
 
+    def set_payment(self, title, method):
+        self.calls.append(f"set_payment {title} {method}")
+        if (count := self.payments.count(method)) != 1:
+            raise NotOffered(f"{count} items {method!r} in the list {self.payments}")
+        self.editors[title]["Payment"] = method
+
     def open_document(self, node, number):
         self.calls.append(f"open_document {node} {number}")
+
+    def set_order_discount(self, title, pct):
+        self.calls.append(f"set_order_discount {title} {pct}")
+        self.totals["Discount"] = f"-{pct}%"
+
+    def set_shipping(self, title, amount):
+        self.calls.append(f"set_shipping {title} {amount}")
+        self.totals["Shipping"] = f"€{amount}"
 
     def save(self, title):
         self.calls.append(f"save {title}")
@@ -278,11 +323,11 @@ def flow(screens, order, tmp_path):
     return Flow(screens, order, tmp_path / "run")
 
 
-def test_a_step_that_works_takes_no_screenshot(flow, screens):
+def test_a_step_that_works_ends_with_its_screenshot(flow, screens):
     with flow.step("Order header"):
         pass
 
-    assert screens.calls == []
+    assert screens.shots == ["01-order-header.png"]
 
 
 def test_a_ui_failure_becomes_a_step_failure_with_a_screenshot(flow, tmp_path):
@@ -298,7 +343,7 @@ def test_a_review_stop_keeps_its_kind_and_gets_a_screenshot(flow, screens):
         with flow.step("Debtor"):
             raise ManualReview("Debtor", "2 exact matches")
 
-    assert screens.calls == ["screenshot"]
+    assert screens.shots == ["01-debtor.png"]
 
 
 def test_a_failed_screenshot_is_a_warning_and_the_stop_is_kept(flow, screens):
@@ -345,12 +390,51 @@ def test_more_documents_than_one_run_makes_stop_for_review(flow, screens, docume
 
     with pytest.raises(ManualReview, match="WEB-2026-0714-A17 has Orders"):
         flow.check_documents()
-    assert screens.calls[-1] == "screenshot"
+    assert screens.shots == ["01-documents-check.png"]
 
 
 def test_the_header_keeps_the_proposed_number(flow, screens):
     assert flow.order_header() == "PO000012"
     assert screens.header["Date"] == "Jul 14, 2026"
+
+
+def test_a_workspace_in_another_currency_stops_before_the_header_is_typed(flow, screens):
+    screens.currency = "USD"
+
+    with pytest.raises(ManualReview, match="image is in EUR, the Fakturama workspace in USD"):
+        flow.order_header()
+    assert screens.calls == ["new_order", "read_currency New Order", "close_editor New Order"]
+
+
+def test_another_number_format_stops_for_review_and_names_the_setting(flow, screens):
+    def german(title):
+        screens.calls.append(f"read_currency {title}")
+        raise NumberFormat("Fakturama shows amounts as '0,00 €', not as €1,234.50")
+
+    screens.read_currency = german
+
+    with pytest.raises(ManualReview, match="'0,00 €'.*Currency locale .* Ireland for EUR"):
+        flow.order_header()
+    assert screens.calls == ["new_order", "read_currency New Order", "close_editor New Order"]
+
+
+def test_a_new_order_that_cannot_close_is_a_warning_and_the_review_stays(flow, screens):
+    screens.currency = "USD"
+
+    def cannot_close(title):
+        raise UIFailed("'New Order' has unsaved changes")
+
+    screens.close_editor = cannot_close
+
+    with pytest.raises(ManualReview, match="workspace in USD"):
+        flow.order_header()
+    assert flow.warnings == ["the New Order stays open: 'New Order' has unsaved changes"]
+
+
+def test_the_image_currency_is_the_workspaces_not_always_eur(flow, screens, order):
+    order.currency = screens.currency = "USD"
+
+    assert flow.order_header() == "PO000012"
 
 
 def test_a_header_field_that_did_not_take_the_value_stops(flow, screens):
@@ -387,6 +471,26 @@ def test_an_ambiguous_debtor_stops_before_any_pick(flow, screens, rows, reason):
     assert not any(call.startswith("pick_address") for call in screens.calls)
 
 
+def test_a_delivery_name_the_order_cannot_show_is_a_warning(flow, screens):
+    screens.searches = [[NORTHSTAR]]
+
+    flow.debtor()
+    # The Invoice's addresses are checked too; the report still lists the name once.
+    flow.check_addresses("New Invoice", "Invoice", StepFailed)
+
+    assert flow.warnings == [LOST_DELIVERY]
+
+
+def test_address_names_that_are_the_company_give_no_warning(flow, screens, order):
+    delivery = order.delivery.model_copy(update={"name": order.company})
+    flow.order = order.model_copy(update={"delivery": delivery})
+    screens.searches = [[NORTHSTAR]]
+
+    flow.debtor()
+
+    assert flow.warnings == []
+
+
 def test_a_debtor_with_another_delivery_address_stops_for_review(flow, screens, order):
     screens.searches = [[NORTHSTAR]]
     screens.addresses["Delivery addr."] = tab_text(order.billing)
@@ -401,6 +505,7 @@ def test_a_missing_debtor_is_created_saved_once_and_selected_again(flow, creatin
     assert creating.calls == [
         "search_addresses Northstar Office GmbH",
         "cancel_selector",
+        "find_payment_methods Bank Transfer",
         "open_new_debtor",
         "fill_debtor",
         "save_debtor",
@@ -411,24 +516,64 @@ def test_a_missing_debtor_is_created_saved_once_and_selected_again(flow, creatin
     ]
 
 
-def test_a_missing_payment_method_is_created_in_a_fresh_debtor_editor(flow, creating):
-    creating.methods = [["Pay Cash"], ["Pay Cash", "Bank Transfer"]]
+def test_a_payment_method_like_the_bots_is_reused(flow, creating):
+    flow.debtor()
+
+    assert "create_payment_method" not in " ".join(creating.calls)
+    assert "fill_debtor" in creating.calls
+
+
+def test_a_missing_payment_method_is_created_before_the_debtor_editor_opens(flow, creating):
+    creating.payment_methods = []
 
     flow.debtor()
 
-    assert creating.calls[2:7] == [
-        "open_new_debtor",
-        "close_new_debtor",
+    assert creating.calls[2:6] == [
+        "find_payment_methods Bank Transfer",
         "create_payment_method Bank Transfer Credit transfer",
         "open_new_debtor",
         "fill_debtor",
     ]
 
 
-def test_a_payment_method_not_offered_after_saving_it_stops(flow, creating):
-    creating.methods = [["Pay Cash"], ["Pay Cash"]]
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"Code": "Cash"},
+        {"Net Days": "14"},
+        {"Cash discount": "2%"},
+        {"Description": "Bank transfer, 14 days"},
+    ],
+)
+def test_a_payment_method_unlike_the_bots_stops_for_review(flow, creating, change):
+    creating.payment_methods = [BANK_TRANSFER | change]
 
-    with pytest.raises(StepFailed, match="'Bank Transfer' was saved but is not offered"):
+    with pytest.raises(ManualReview, match=f"'Bank Transfer' shows {change}"):
+        flow.debtor()
+    assert "open_new_debtor" not in creating.calls
+    assert "create_payment_method" not in " ".join(creating.calls)
+
+
+def test_two_payment_methods_with_the_images_name_stop_for_review(flow, creating):
+    creating.payment_methods = [BANK_TRANSFER, BANK_TRANSFER | {"Standard": "true"}]
+
+    with pytest.raises(ManualReview, match="2 payment methods are named 'Bank Transfer'"):
+        flow.debtor()
+    assert "open_new_debtor" not in creating.calls
+
+
+def test_two_methods_offered_with_the_images_description_stop_for_review(flow, creating):
+    creating.methods = [["Bank Transfer", "Pay Cash", "Bank Transfer"]]
+
+    with pytest.raises(ManualReview, match="2 payment methods are 'Bank Transfer'"):
+        flow.debtor()
+    assert "fill_debtor" not in creating.calls
+
+
+def test_a_payment_method_not_offered_stops(flow, creating):
+    creating.methods = [["Pay Cash"]]
+
+    with pytest.raises(StepFailed, match="'Bank Transfer' exists but is not offered"):
         flow.debtor()
     assert "fill_debtor" not in creating.calls
 
@@ -454,7 +599,10 @@ def test_a_dropped_email_is_a_warning(flow, creating, order):
 
     flow.debtor()
 
-    assert flow.warnings == ["Fakturama dropped the e-mail 'marta.klein@example.test' on Save"]
+    assert flow.warnings == [
+        "Fakturama dropped the e-mail 'marta.klein@example.test' on Save",
+        LOST_DELIVERY,
+    ]
 
 
 def test_any_other_change_on_save_stops(flow, creating, order):
@@ -483,15 +631,6 @@ def test_fakturamas_duplicate_warning_on_save_also_stops_for_review(flow, creati
 
     with pytest.raises(ManualReview, match="Fakturama warns: There is already a contact"):
         flow.debtor()
-
-
-def test_one_address_for_both_roles_stays_on_the_main_address(order):
-    order.delivery = order.billing
-
-    fields = debtor_fields(order)
-
-    assert fields["Main address: address type"] == "Invoice addr.,Delivery addr."
-    assert not any(field.startswith("additional address") for field in fields)
 
 
 VAT_19 = {
@@ -530,13 +669,13 @@ def test_an_existing_vat_that_differs_stops_for_review(flow, screens, shown):
 
     with pytest.raises(ManualReview):
         flow.vat(Decimal("19"))
-    assert screens.calls[1:] == ["screenshot"]
+    assert screens.shots == ["01-vat.png"]
 
 
-def test_a_saved_vat_that_is_not_listed_fails(flow, screens):
+def test_a_saved_vat_that_is_not_listed_stops_for_review(flow, screens):
     screens.vats = [[], []]
 
-    with pytest.raises(StepFailed, match="not in the VATs list"):
+    with pytest.raises(ManualReview, match="not in the VATs list"):
         flow.vat(Decimal("19"))
 
 
@@ -570,6 +709,17 @@ def test_a_product_with_another_price_is_reused_with_a_warning(flow, screens, or
     ]
 
 
+def test_a_product_with_another_name_is_reused_with_a_warning(flow, screens, order):
+    screens.products = [[CHAIR | {"Name": "Office Chair"}]]
+
+    flow.product(order.items[0])
+
+    assert flow.warnings == [
+        "product CHR-ERG-01 is reused with the name 'Office Chair'; the image says "
+        "'Ergonomic Desk Chair'"
+    ]
+
+
 @pytest.mark.parametrize(
     "shown",
     [
@@ -600,20 +750,27 @@ def test_a_missing_product_gets_its_vat_first_and_is_found_again(flow, screens, 
     ]
 
 
-def test_a_saved_product_that_is_wrong_or_missing_fails(flow, screens, order):
-    screens.products = [[], [CHAIR | {"Price": "297.0"}], [], []]
-    screens.vats = [[VAT_19], [VAT_19]]
+def test_a_saved_product_that_is_wrong_fails(flow, screens, order):
+    screens.products = [[], [CHAIR | {"Price": "297.0"}]]
+    screens.vats = [[VAT_19]]
 
     with pytest.raises(StepFailed, match="the saved product has the price 297.0"):
         flow.product(order.items[0])
-    with pytest.raises(StepFailed, match="not in the Products list"):
+
+
+def test_a_saved_product_that_is_not_listed_stops_for_review(flow, screens, order):
+    screens.products = [[], []]
+    screens.vats = [[VAT_19]]
+
+    with pytest.raises(ManualReview, match="not in the Products list"):
         flow.product(order.items[0])
 
 
 @pytest.fixture
 def stocked(screens, order):
     """Both products exist with the image's VAT and price; the totals match the image."""
-    screens.products = [[CHAIR], [CHAIR | {"Item No.": "MAT-DESK-02", "Price": "47.6"}]]
+    mat = {"Item No.": "MAT-DESK-02", "Name": "Anti-Fatigue Desk Mat", "Price": "47.6"}
+    screens.products = [[CHAIR], [CHAIR | mat]]
     screens.totals = dict(TOTALS)
     return screens
 
@@ -664,22 +821,25 @@ def test_an_extra_line_fails(flow, stocked, order):
 
 
 def test_the_order_is_saved_once_and_listed(flow, screens):
-    flow.order_no = "PO000012"
+    flow.proposed_no = "PO000012"
 
     flow.save_order()
 
     assert screens.calls == ["save New Order", "find_documents WEB-2026-0714-A17"]
+    assert flow.order_no == "PO000012"
+    assert screens.shown == "Orders"
 
 
 def test_an_order_saved_under_another_number_fails(flow, screens):
-    flow.order_no = "PO000011"
+    flow.proposed_no = "PO000011"
 
     with pytest.raises(StepFailed, match="saved as PO000012, not PO000011"):
         flow.save_order()
+    assert flow.order_no is None
 
 
 def test_no_sign_of_a_save_fails_without_a_second_save(flow, screens):
-    flow.order_no = "PO000012"
+    flow.proposed_no = "PO000012"
     screens.save_fails = True
 
     with pytest.raises(StepFailed, match="no sign"):
@@ -697,7 +857,7 @@ def test_no_sign_of_a_save_fails_without_a_second_save(flow, screens):
     ],
 )
 def test_a_saved_order_listed_wrong_fails(flow, screens, documents, row, message):
-    flow.order_no = "PO000012"
+    flow.proposed_no = "PO000012"
     screens.documents |= documents
     screens.rows = {"PO000012": row}
 
@@ -724,6 +884,7 @@ def test_the_invoice_is_checked_paid_and_saved_once(flow, ordered):
 
     assert ordered.calls == [
         "create_invoice PO000012",
+        "read_currency New Invoice",
         "order_addresses New Invoice",
         "set_paid New Invoice 2026-07-18 678.30",
         "save New Invoice",
@@ -735,11 +896,23 @@ def test_the_invoice_is_checked_paid_and_saved_once(flow, ordered):
 
 def test_an_unpaid_order_leaves_paid_clear(flow, ordered, order):
     flow.order = order.model_copy(update={"paid_status": "UNPAID", "payment_date": None})
+    ordered.rows["INV000007"] = {"State": "COMMAND_ERROR"}
 
     invoice_flow(flow).invoice()
 
     assert "set_paid" not in " ".join(ordered.calls)
     assert ordered.editors["INV000007"]["paid"] == "no"
+
+
+@pytest.mark.parametrize(("paid_status", "state"), [("PAID", "COMMAND_ERROR"), ("UNPAID", None)])
+def test_an_invoice_listed_with_another_paid_state_fails(flow, ordered, order, paid_status, state):
+    if paid_status == "UNPAID":
+        flow.order = order.model_copy(update={"paid_status": "UNPAID", "payment_date": None})
+    if state:
+        ordered.rows["INV000007"] = {"State": state}
+
+    with pytest.raises(StepFailed, match=r"\[Invoice\] INV000007 has the state"):
+        invoice_flow(flow).invoice()
 
 
 def test_an_existing_follow_up_stops_for_review(flow, ordered):
@@ -749,12 +922,44 @@ def test_an_existing_follow_up_stops_for_review(flow, ordered):
         invoice_flow(flow).invoice()
 
 
-def test_another_payment_method_on_the_invoice_stops_for_review(flow, ordered):
+def test_the_debtors_other_payment_method_is_replaced_on_the_invoice(flow, ordered):
     ordered.invoice = {"Payment": "Pay Cash"}
 
-    with pytest.raises(ManualReview, match="the Debtor pays by 'Pay Cash'"):
+    invoice_flow(flow).invoice()
+
+    calls = ordered.calls
+    assert calls.index("set_payment New Invoice Bank Transfer") < calls.index("save New Invoice")
+    assert ordered.editors["INV000007"]["Payment"] == "Bank Transfer"
+    assert flow.warnings == [
+        LOST_DELIVERY,
+        "the Debtor pays by 'Pay Cash'; the Invoice is set to the image's 'Bank Transfer'",
+    ]
+
+
+@pytest.mark.parametrize("offered", [["Pay Cash"], ["Bank Transfer", "Bank Transfer"]])
+def test_a_payment_method_not_offered_once_stops_for_review(flow, ordered, offered):
+    ordered.invoice = {"Payment": "Pay Cash"}
+    ordered.payments = offered
+
+    with pytest.raises(ManualReview, match=r"\[Invoice\] the Invoice cannot take 'Bank Transfer'"):
         invoice_flow(flow).invoice()
     assert "save New Invoice" not in ordered.calls
+
+
+def test_a_payment_method_that_did_not_take_fails_before_save(flow, ordered, monkeypatch):
+    ordered.invoice = {"Payment": "Pay Cash"}
+    monkeypatch.setattr(ordered, "set_payment", lambda title, method: None)
+
+    with pytest.raises(StepFailed, match="New Invoice shows {'Payment': 'Pay Cash'}"):
+        invoice_flow(flow).invoice()
+    assert "save New Invoice" not in ordered.calls
+
+
+def test_a_payment_method_lost_on_save_fails(flow, ordered):
+    ordered.after_save = {"Payment": "Pay Cash"}
+
+    with pytest.raises(StepFailed, match="INV000007 shows {'Payment': 'Pay Cash'}"):
+        invoice_flow(flow).invoice()
 
 
 @pytest.mark.parametrize(
@@ -794,7 +999,21 @@ def test_a_fresh_run_makes_the_order_and_its_paid_invoice(flow, stocked):
 
     result = flow.run()
 
-    assert result == Result("done", "PO000012", "INV000007", [])
+    assert stocked.shots == [
+        "01-documents-check.png",
+        "02-order-header.png",
+        "03-debtor.png",
+        "04-product-chr-erg-01.png",
+        "05-line-1.png",
+        "06-product-mat-desk-02.png",
+        "07-line-2.png",
+        "08-order-totals.png",
+        "09-save-order.png",
+        "10-invoice-inv000007.png",
+        "11-invoice.png",
+    ]
+    # The sample's one difference that does not stop the run.
+    assert result == Result("done", "PO000012", "INV000007", [LOST_DELIVERY])
     assert [call for call in stocked.calls if call.startswith(("save", "create"))] == [
         "save New Order",
         "create_invoice PO000012",
@@ -815,9 +1034,10 @@ def test_a_run_stopped_after_saving_the_order_resumes_at_the_invoice(
 
     assert result.status == "done"
     assert stocked.documents == {"Orders": ["PO000012"], "Invoices": ["INV000007"]}
-    assert stocked.calls[:3] == [
+    assert stocked.calls[:4] == [
         "find_documents WEB-2026-0714-A17",
         "open_document Orders PO000012",
+        "read_currency PO000012",
         "order_addresses PO000012",
     ]
     assert "new_order" not in stocked.calls
@@ -828,6 +1048,15 @@ def test_an_existing_order_that_differs_stops_for_review(flow, screens, order):
     screens.editors["PO000012"]["Price mode"] = "Gross"
 
     with pytest.raises(ManualReview, match="Order check"):
+        flow.run()
+    assert "create_invoice PO000012" not in screens.calls
+
+
+def test_an_existing_order_in_another_currency_stops_before_the_invoice(flow, screens, order):
+    saved_order(screens, order)
+    screens.currency = "GBP"
+
+    with pytest.raises(ManualReview, match=r"\[Order check\] the image is in EUR"):
         flow.run()
     assert "create_invoice PO000012" not in screens.calls
 
@@ -843,8 +1072,10 @@ def test_a_rerun_after_both_documents_saves_nothing(flow, screens, order):
 
     result = flow.run()
 
-    assert result == Result("already done", "PO000012", "INV000007", [])
+    assert result == Result("already done", "PO000012", "INV000007", [LOST_DELIVERY])
     assert not [call for call in screens.calls if call.startswith(("save", "create", "new"))]
+    # Nothing was saved, so the first search's rows are checked instead of a second search.
+    assert len([call for call in screens.calls if call.startswith("find_documents")]) == 1
 
 
 def test_a_done_order_with_an_unpaid_invoice_stops_for_review(flow, screens, order):
@@ -856,6 +1087,20 @@ def test_a_done_order_with_an_unpaid_invoice_stops_for_review(flow, screens, ord
         flow.run()
 
 
+def test_a_done_invoice_with_another_payment_method_stops_for_review(flow, screens, order):
+    saved_order(screens, order)
+    screens.documents["Invoices"].append("INV000007")
+    screens.editors["INV000007"] = INVOICE | {
+        "Payment": "Pay Cash",
+        "paid": "yes",
+        "at": "Jul 18, 2026",
+        "Value": "€678.30",
+    }
+
+    with pytest.raises(ManualReview, match=r"\[Done check\] INV000007 shows {'Payment'"):
+        flow.run()
+
+
 def test_an_existing_order_listed_with_another_state_stops_before_the_invoice(flow, screens, order):
     saved_order(screens, order)
     screens.rows["PO000012"] = {"State": "COMMAND_ORDER_DONE"}
@@ -863,3 +1108,94 @@ def test_an_existing_order_listed_with_another_state_stops_before_the_invoice(fl
     with pytest.raises(ManualReview, match=r"\[Order check\] PO000012 has the state"):
         flow.run()
     assert "create_invoice PO000012" not in screens.calls
+
+
+def test_a_run_logs_each_step_and_its_decisions(flow, stocked, caplog):
+    stocked.searches = [[NORTHSTAR]]
+
+    with caplog.at_level("INFO", logger="image_to_cash"):
+        flow.run()
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert messages[0] == "Documents check: start"
+    assert messages[1].startswith("Documents check: done in ")
+    assert messages[2] == "No document has the reference WEB-2026-0714-A17: a fresh start"
+    assert "CHR-ERG-01 exists: reusing it" in messages
+    assert messages[-1].startswith("Invoice: done in ")
+
+
+def test_a_stop_is_logged_with_its_reason(flow, screens, caplog):
+    with caplog.at_level("INFO", logger="image_to_cash"), pytest.raises(StepFailed):
+        with flow.step("Order header"):
+            raise UIFailed("Save is missing")
+
+    assert caplog.records[-1].levelname == "ERROR"
+    assert caplog.records[-1].getMessage().endswith(": Save is missing")
+
+
+def shipped(order):
+    """The sample with 5 % order discount and 12.90 shipping."""
+    return order.model_copy(
+        update={
+            "order_discount_pct": Decimal("5"),
+            "shipping_net": Decimal("12.90"),
+            "vat_total": Decimal("105.34"),
+            "gross_total": Decimal("659.74"),
+        }
+    )
+
+
+def test_the_order_discount_and_shipping_are_typed_before_the_totals_check(
+    stocked, order, tmp_path
+):
+    flow = Flow(stocked, shipped(order), tmp_path / "run")
+    stocked.totals |= {"VAT": "€105.34", "Total": "€659.74"}
+
+    flow.lines()
+
+    assert stocked.calls[-2:] == [
+        "set_order_discount New Order 5",
+        "set_shipping New Order 12.90",
+    ]
+
+
+def test_the_invoice_gets_the_shipping_again(ordered, order, tmp_path):
+    flow = invoice_flow(Flow(ordered, shipped(order), tmp_path / "run"))
+    ordered.totals |= {
+        "Discount": "-5%",
+        "Shipping": "€12.90",
+        "VAT": "€105.34",
+        "Total": "€659.74",
+    }
+    ordered.invoice = {"paid": "no"}
+    ordered.rows = {number: {"Total": "659.74"} for number in ("PO000012", "INV000007")}
+
+    flow.invoice()
+
+    assert ordered.calls[1] == "set_shipping New Invoice 12.90"
+
+
+def test_a_shipping_that_did_not_take_fails_the_totals(stocked, order, tmp_path):
+    flow = Flow(stocked, shipped(order), tmp_path / "run")
+    stocked.set_shipping = lambda title, amount: None
+
+    with pytest.raises(StepFailed, match="the totals show"):
+        flow.lines()
+
+
+def test_a_run_stopped_before_save_order_has_no_order_number(flow, monkeypatch):
+    def stop():
+        raise ManualReview("Debtor", "2 exact matches")
+
+    monkeypatch.setattr(flow, "debtor", stop)
+
+    with pytest.raises(ManualReview):
+        flow.run()
+
+    assert flow.order_no is None
+
+
+def test_a_screenshot_name_keeps_only_safe_characters(flow, screens):
+    flow.screenshot("Product ABC/12 x")
+
+    assert screens.shots == ["01-product-abc-12-x.png"]

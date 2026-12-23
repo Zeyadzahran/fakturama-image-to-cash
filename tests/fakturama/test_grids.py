@@ -180,3 +180,27 @@ def test_empty_rows_are_told_from_the_picture():
     focused = grid("documents-focused.png", FOCUSED_OCR)
     assert not focused.is_empty(0)  # selected: white text on blue
     assert focused.is_empty(8)
+
+
+# vats.png is the VAT list from docs/runs/clean/05-vat.png: Tax-free, then VAT 19% selected.
+VATS_OCR = [
+    Word("Standard", 5, 6, 67, 21),
+    Word("Name", 129, 5, 172, 21),
+    Word("Description", 255, 4, 334, 23),
+    Word("Value", 380, 3, 418, 22),
+    Word("Tax-free", 130, 28, 186, 47),
+]
+
+
+def test_a_wide_window_does_not_hide_a_filled_row():
+    image = Image.open(GRIDS / "vats.png").convert("RGB")
+    # Columns keep their widths, so a wider window only adds blank row lines on the right.
+    wide = Image.new("RGB", (3000, image.height))
+    wide.paste(image.crop((image.width - 1, 0, image.width, image.height)).resize(wide.size))
+    wide.paste(image, (0, 0))
+    header = header_words(VATS_OCR)
+    vats = Grid(0, 0, wide, header, header_height(wide, header))
+
+    assert not vats.is_empty(0)
+    assert not vats.is_empty(1)
+    assert vats.is_empty(2)

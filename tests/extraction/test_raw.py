@@ -1,7 +1,11 @@
+from decimal import Decimal
+from pathlib import Path
+
 import pytest
 
 from image_to_cash.errors import ManualReview
 from image_to_cash.extraction.raw import RawOrder, money, percent, to_order
+from image_to_cash.order.checks import check
 
 
 def test_recorded_gemini_output_becomes_the_sample_order(raw, order):
@@ -86,3 +90,32 @@ def test_impossible_value_stops_with_its_path(raw):
 
     with pytest.raises(ManualReview, match=r"items\[1\].quantity: Input should be greater than 0"):
         to_order(raw)
+
+
+def test_an_order_without_discount_or_shipping_has_zero_of_both(raw):
+    order = to_order(raw)
+
+    assert (order.order_discount_pct, order.shipping_net) == (Decimal(0), Decimal(0))
+
+
+def test_order_discount_and_shipping_are_read_when_shown(raw):
+    raw = raw.model_copy(update={"order_discount": "5%", "shipping": "EUR 12.90"})
+
+    order = to_order(raw)
+
+    assert (order.order_discount_pct, order.shipping_net) == (Decimal("5"), Decimal("12.90"))
+
+
+def test_recorded_gemini_output_of_the_shipping_sample_passes_the_checks():
+    """What Gemini returned for samples/shipping_order.png, drawn by scripts/."""
+    path = Path(__file__).parent.parent / "fixtures" / "shipping_raw.json"
+    order = to_order(RawOrder.model_validate_json(path.read_text(encoding="utf-8")))
+
+    check(order)
+    assert (order.order_discount_pct, order.shipping_net) == (Decimal("5"), Decimal("12.90"))
+
+
+def test_an_order_discount_printed_negative_is_read(raw):
+    order = to_order(raw.model_copy(update={"order_discount": "-5%"}))
+
+    assert order.order_discount_pct == Decimal("5")
