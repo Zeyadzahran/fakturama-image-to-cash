@@ -151,9 +151,17 @@ Fix: before every key, click and bring-to-front, the bot lists the process's tit
 
 Code: `App.check_dialogs`.
 
+### 13. A note that shows only on the second run
+
+What showed: on a new workspace, opening a saved Order of a customer who already has an Invoice shows an "Information" window: the customer "has already ordered 1 times in the past". The first run never opens a saved document, so it only appeared on the rerun. The bot waited for the editor and stopped.
+
+Fix: when the bot opens a document from Documents, it presses OK on this note and then waits for the editor. Any other dialog still stops the run.
+
+Code: `Screens.open_document`, `Screens.close_order_history`.
+
 ## Fakturama's selectors
 
-### 13. The product selector closes by itself
+### 14. The product selector closes by itself
 
 What showed: the Order's product selector adds a line and closes as soon as its search leaves one product. With one SKU it did not close within 1.8 s, so it is not consistent. Worse, a missing SKU `X-1` would match an existing `X-10` and add the wrong product.
 
@@ -161,7 +169,7 @@ Fix: the bot looks the SKU up in Data > Products first, and creates the product 
 
 Code: `Screens.find_products`, `Screens.add_product`.
 
-### 14. A payment method that the open Debtor does not see
+### 15. A payment method that the open Debtor does not see
 
 What showed: I created Bank Transfer while a New Debtor editor was open. That editor's Payment combo still listed only "Pay Cash". A new Debtor editor listed both.
 
@@ -173,7 +181,7 @@ Code: `Flow.payment_method`, `Screens.find_payment_methods`.
 
 ## Reading the image
 
-### 15. Gemini can misread, and can be down
+### 16. Gemini can misread, and can be down
 
 What showed:
 - A model can change one character of a SKU or one digit of an amount, and the result still looks valid.
@@ -191,7 +199,7 @@ Code: `extraction/ocr.py` (`check_ocr`), `order/checks.py`, `MODELS` in `extract
 
 ## The workspace
 
-### 16. One currency per workspace
+### 17. One currency per workspace
 
 What showed: a Fakturama workspace has one currency, set in File > Preferences > General > Currency locale. A new workspace shows `$`. A locale such as Germany shows `570,00 €`, which the bot could not read.
 
@@ -199,7 +207,7 @@ Fix: the bot reads the workspace's currency from the New Order's Total, before t
 
 Code: `Screens.read_currency`, `fakturama/formats.py`.
 
-### 17. A new workspace looks different
+### 18. A new workspace looks different
 
 What showed: on a new workspace, the Documents tree has no Orders or Invoices node, and a document's "common data" section starts closed, so Cust.Ref. is not on screen. Both broke the first evidence run.
 
@@ -209,7 +217,7 @@ Code: `Screens.document_lists`, `Screens.open_common_data`.
 
 ## Speed
 
-### 18. A clean run takes about 8 minutes
+### 19. A clean run takes about 8 minutes
 
 What showed: a clean run on an empty workspace takes 7 min 51 s. Building the OCR engine took 0.3 s and its first read 4.7 s, against 2.4 s for a read on an engine already used. The grid header is read with OCR dozens of times per run.
 
