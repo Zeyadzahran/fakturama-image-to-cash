@@ -124,9 +124,7 @@ Each one, with its cause, the fix and the other options I considered, is in [doc
 
 ## If I had 3 more hours
 
-1. Run more orders live to find edge cases: prices that do not divide evenly, German names, an unpaid order, billing equal to delivery. In the same runs, pick every combo with UIA's own select instead of keys, and keep it if the runs pass. About 1 hour.
-2. Cache each grid's header between reads instead of reading it with OCR every time, to cut the run time. About 1 hour.
-3. Scroll the Items table, so an order can have more lines than the table shows. About 1 hour.
+I would spend them on testing more, not on new features. Most of the problems in [docs/challenges.md](docs/challenges.md) showed up only in live runs, so more live runs would find more of them. I would run orders the sample does not cover, such as prices that do not divide evenly, German names, an unpaid order and billing equal to delivery, and fix what breaks. Then I would extend it: keep each grid's header between reads to cut the run time, and scroll the Items table so an order can have more lines than the table shows.
 
 ## Reference
 
