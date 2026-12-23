@@ -69,7 +69,7 @@ cd fakturama-image-to-cash
 uv sync
 ```
 
-Before a run, maximize Fakturama on the main screen and close every editor and dialog. The bot types with real keys and clicks, so leave the mouse and keyboard alone while it runs. A clean run takes about 8 minutes. It was tested on a 2560x1440 screen at 125% scale, with Windows set to English (United States).
+Before a run, maximize Fakturama and close every editor and dialog. The bot types with real keys and clicks, so leave the mouse and keyboard alone while it runs. A clean run takes about 8 minutes. It was tested with Fakturama maximized on a 1920x1080 screen at 125% scale, with Windows set to English (United States).
 
 Run the sample with Gemini's saved answer, which needs no API key. OCR still runs on the image.
 
@@ -198,7 +198,7 @@ uv run pytest -m live
 - RapidOCR reads ä, ö, ü as a, o, u and ß as B. A value that matches only without accents passes with a warning, so the OCR check cannot catch an accent Gemini added or dropped.
 - A Debtor has one company name, so a different delivery or billing name on the image is not kept. The report warns about it.
 - The OCR check proves a value is printed somewhere on the image, not where. A short number like `2` is weak proof.
-- Click points come from live control positions. A second screen with another display scale shifts them, so keep Fakturama on the main screen.
+- Click points come from live control positions. It was tested with two screens at the same scale. Screens with different scales may shift them.
 - The bot needs an unlocked desktop that nobody else uses during the run.
 
 ### Code map
