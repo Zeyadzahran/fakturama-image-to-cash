@@ -136,3 +136,18 @@ def test_a_run_stopped_in_the_flow_reports_the_order_and_what_the_flow_had(
     assert (report["order_no"], report["invoice_no"]) == ("PO000012", None)
     assert report["warnings"] == ["Fakturama dropped the e-mail"]
     assert report["order"]["reference"] == "WEB-2026-0714-A17"
+
+
+def test_a_run_stopped_before_the_flow_reports_the_extraction_warnings(
+    tmp_path, image, monkeypatch
+):
+    def fake_run(image, run_dir, replay, state):
+        state["warnings"] = ["company='Café' is in the image text only without accents"]
+        raise ManualReview("Order check", "the net total does not add up")
+
+    monkeypatch.setattr(cli, "run", fake_run)
+    cli.main([str(image), "--runs", str(tmp_path / "runs")])
+
+    (run_dir,) = (tmp_path / "runs").iterdir()
+    report = json.loads((run_dir / "report.json").read_text(encoding="utf-8"))
+    assert report["warnings"] == ["company='Café' is in the image text only without accents"]

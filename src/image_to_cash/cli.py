@@ -53,7 +53,8 @@ def run(image: Path, run_dir: Path, replay: Path | None, state: dict) -> Result:
         app.preflight()
     except UIFailed as error:
         raise StepFailed(PREFLIGHT, str(error)) from error
-    order = state["order"] = extract(image, run_dir, replay)
+    warnings = state["warnings"] = []
+    order = state["order"] = extract(image, run_dir, replay, warnings=warnings)
     log.info(
         "Read %s: %s, %d lines, %s gross",
         image.name,
@@ -62,6 +63,7 @@ def run(image: Path, run_dir: Path, replay: Path | None, state: dict) -> Result:
         order.gross_total,
     )
     flow = state["flow"] = Flow(Screens(app), order, run_dir)
+    flow.warnings = warnings  # the report lists the extraction's warnings with the flow's
     return flow.run()
 
 
@@ -120,6 +122,7 @@ def main(argv: list[str] | None = None) -> int:
             log.removeHandler(handler)
             handler.close()
     outcome.seconds = time.monotonic() - start
+    outcome.warnings = state.get("warnings", [])
     if flow := state.get("flow"):
         outcome.order_no, outcome.invoice_no = flow.order_no, flow.invoice_no
         outcome.warnings = flow.warnings

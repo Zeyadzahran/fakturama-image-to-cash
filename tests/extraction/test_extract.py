@@ -55,3 +55,19 @@ def test_numbers_that_do_not_add_up_stop_after_saving(raw, tmp_path):
     with pytest.raises(ManualReview, match="MAT-DESK-02 line net is 40.00, expected 120.00"):
         extract(SAMPLE, tmp_path / "run", replay=replay)
     assert (tmp_path / "run" / "extraction.json").exists()
+
+
+def test_ocr_warnings_are_logged_and_returned(monkeypatch, raw, tmp_path, caplog):
+    raw.company = "Müller Büromöbel GmbH"
+    replay = tmp_path / "raw.json"
+    replay.write_text(raw.model_dump_json(), encoding="utf-8")
+    monkeypatch.setattr(
+        "image_to_cash.extraction.extract.ocr_lines", lambda image: [*OCR, "MullerBuromobelGmbH"]
+    )
+    warnings = []
+
+    order = extract(SAMPLE, tmp_path / "run", replay=replay, warnings=warnings)
+
+    assert order.company == "Müller Büromöbel GmbH"
+    assert warnings == ["company='Müller Büromöbel GmbH' is in the image text only without accents"]
+    assert warnings[0] in caplog.text
