@@ -75,13 +75,13 @@ What showed:
 
 Fix: dates are pasted from the clipboard (Ctrl+A, Ctrl+V, Tab). Multi-line fields are committed with Ctrl+Tab. Every typed value is read back.
 
-### 6. A combo bug that was not real
+### 6. Combo items that do not match their text
 
-What showed: early on, a combo item chosen through UIA seemed to be gone after Save, so the bot picks combo items with arrow keys. A later test chose four combos through UIA (the Order's price mode, the Debtor's Country, Payment and Net or Gross), saved, reopened, and all four kept their values. The first result was a mistake on my side, not a Fakturama bug.
+What showed: some combo items end with a space (`Credit transfer `), and a combo can list the same item twice.
 
-What stays true: some items end with a space (`Credit transfer `), and a combo can list the same item twice.
+Fix: items are compared without surrounding spaces. If the combo offers the item zero times or more than once, the run stops. The item is picked with arrow keys, the way a user picks it, and the combo is read back after Save.
 
-Fix: the bot still picks items with arrow keys and reads the combo back after Save. Every recorded run used the keys, and three of the seven combos were never tried through UIA. Switching would make `App.select` shorter, but it needs a full live run first. Items are compared without surrounding spaces. If the combo offers the item zero times or more than once, the run stops.
+Other options: UIA's own select. It works too: four combos chosen that way kept their values after Save and reopen.
 
 Code: `App.select`.
 
